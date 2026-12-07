@@ -96,9 +96,12 @@
             <span class="score-num" id="statTeams">-</span>
             <span class="score-label">등록 크루</span>
           </div>
-          <div class="score-cell score-cell-status">
-            <span class="score-status-val" id="statMyStatus">비로그인</span>
-            <span class="score-label">내 상태</span>
+          <div class="score-cell score-cell-status score-cell-clickable" id="scoreMyStatusCell" role="button" tabindex="0" title="내 일정 또는 로그인으로 이동">
+            <div class="score-status-top">
+              <span class="score-status-val" id="statMyStatus">비로그인</span>
+              <button type="button" class="hero-toggle-btn" id="heroToggleBtn" aria-label="히어로 접기/펼치기">배너 접기 ▴</button>
+            </div>
+            <span class="score-label" id="statMySub">클릭해 로그인 · 내 일정 확인</span>
           </div>
         </div>
       </div>
@@ -143,6 +146,12 @@
               <option value="CANCELLED">취소됨</option>
             </select>
 
+            <select id="sortFilter" class="select-bare" aria-label="매치 정렬 기준">
+              <option value="soon">빠른 경기순</option>
+              <option value="seats">잔여석 많은순</option>
+              <option value="feeAsc">참가비 낮은순</option>
+            </select>
+
             <button id="refreshMatchesBtn" class="btn-circle" title="목록 새로고침" aria-label="새로고침">
               <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
             </button>
@@ -160,6 +169,9 @@
           </div>
           <span class="match-count-label num" id="matchesCountLabel"></span>
         </div>
+
+        <!-- Active Filter Summary & 1-Click Reset -->
+        <div id="activeFilterBar" class="active-filter-bar hidden"></div>
 
         <!-- 05 · MATCH CARDS GRID -->
         <div id="matchesGrid" class="matches-grid"></div>
@@ -385,10 +397,20 @@
                 <label class="field">
                   <span>희망 활동 지역 *</span>
                   <input name="region" class="input" required minlength="2" maxlength="60" placeholder="예: 전북대 · 덕진구 / 전주 혁신도시" />
+                  <div class="preset-chips" data-preset-target="profile-region">
+                    <button type="button" class="preset-chip" data-value="전북대 · 덕진구">전북대 · 덕진구</button>
+                    <button type="button" class="preset-chip" data-value="전주 혁신도시">전주 혁신도시</button>
+                    <button type="button" class="preset-chip" data-value="전주 완산구 · 신시가지">완산구 · 신시가지</button>
+                  </div>
                 </label>
                 <label class="field">
                   <span>가능 요일 · 시간대 *</span>
                   <input name="availableTime" class="input" required minlength="2" maxlength="80" placeholder="예: 평일 야간 19:00~22:00 / 주말 오전" />
+                  <div class="preset-chips" data-preset-target="profile-time">
+                    <button type="button" class="preset-chip" data-value="평일 저녁 19:00~22:00">평일 저녁 19~22시</button>
+                    <button type="button" class="preset-chip" data-value="주말 오전 09:00~12:00">주말 오전 9~12시</button>
+                    <button type="button" class="preset-chip" data-value="주말 오후·저녁 시간 무관">주말 시간 무관</button>
+                  </div>
                 </label>
                 <label class="field">
                   <span>자기소개 · 경력 어필 (10~300자) *</span>
@@ -483,6 +505,13 @@
             <label class="field span-2">
               <span>경기 장소</span>
               <input name="location" class="input" required minlength="2" maxlength="100" placeholder="예: 전북대 대운동장 인조잔디 B구장" />
+              <div class="preset-chips" data-preset-target="create-location">
+                <button type="button" class="preset-chip" data-value="전북대 대운동장 인조잔디 A구장">전북대 대운동장</button>
+                <button type="button" class="preset-chip" data-value="덕진 풋살파크 실내 1구장">덕진 풋살파크</button>
+                <button type="button" class="preset-chip" data-value="전주 혁신도시 풋살아레나 1구장">혁신도시 풋살아레나</button>
+                <button type="button" class="preset-chip" data-value="전북대 체육관 야외 농구코트">전북대 농구코트</button>
+                <button type="button" class="preset-chip" data-value="덕진 실내 배드민턴장 3코트">덕진 배드민턴장</button>
+              </div>
             </label>
             <label class="field">
               <span>시작 시각</span>
@@ -492,6 +521,11 @@
               <span>종료 시각</span>
               <input name="endTime" type="datetime-local" class="input" value="2026-12-24T21:00" required />
             </label>
+            <div class="span-2 preset-chips" id="timePresetChips">
+              <button type="button" class="preset-chip" data-time-preset="tomorrow-eve">내일 저녁 19~21시</button>
+              <button type="button" class="preset-chip" data-time-preset="sat-am">이번 토요일 10~12시</button>
+              <button type="button" class="preset-chip" data-time-preset="sun-eve">이번 일요일 20~22시</button>
+            </div>
             <label class="field">
               <span id="maxPlayersLabel">모집 정원 (2~30명)</span>
               <input name="maxPlayers" type="number" class="input" min="2" max="30" value="10" required />
