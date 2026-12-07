@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,700;1,700;1,800&family=Inter:ital,wght@0,500;0,600;0,700;1,700;1,800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -44,7 +44,7 @@
       </nav>
 
       <div class="auth-area" id="authArea">
-        <button class="btn btn-dark" id="openAuthBtn">로그인</button>
+        <button class="btn btn-login-nav" id="openAuthBtn">로그인 ↗</button>
       </div>
     </div>
   </header>
@@ -52,49 +52,54 @@
   <main class="page">
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-    <!-- CINEMATIC STADIUM HERO (Nike Football × Premier League) -->
+    <!-- 02 · STADIUM SPOTLIGHT HERO + 03 · PLATFORM SCOREBOARD (EMERALD MATCHDAY) -->
     <section class="hero-stadium" id="heroBanner">
-      <div class="hero-scrim" aria-hidden="true"></div>
-      <div class="container hero-grid">
-        <div class="hero-copy">
-          <div class="eyebrow-dark">
-            <span class="status-dot dot-green"></span>
-            <span>2026 CAMPUS FUTSAL &amp; SPORTS LEAGUE</span>
+      <div class="hero-stage">
+        <div class="hero-scrim" aria-hidden="true"></div>
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="eyebrow-dark">
+              <span class="status-dot dot-green"></span>
+              <span>2026 CAMPUS FUTSAL &amp; SPORTS LEAGUE</span>
+            </div>
+            <h1>빈자리 없는 용병 매칭,<br/>팀 <span class="hero-accent">대결까지 한 곳에서.</span></h1>
+            <p class="hero-desc">
+              시간 중복은 서버가 차단하고, 취소 자리는 대기열 1순위에게 자동 승급됩니다.
+              우리 팀으로 출사표를 보내 대결을 성사시키고 공식 전적과 랭킹을 쌓아보세요.
+            </p>
+            <div class="hero-actions">
+              <button class="btn btn-emerald btn-lg" id="heroBattleBtn">팀 대결 둘러보기 ↗</button>
+              <button class="btn btn-hero-ghost btn-lg" id="heroTeamsBtn">팀 랭킹 · 크루 창단</button>
+            </div>
+            <div class="hero-slogan">PLAY TOGETHER. RISE TOGETHER.</div>
           </div>
-          <h1>빈자리 없는 용병 매칭,<br/>팀 대결까지 한 곳에서.</h1>
-          <p class="hero-desc">
-            시간 중복은 서버가 차단하고, 취소 자리는 대기열 1순위에게 자동 승급됩니다.
-            우리 팀으로 출사표를 보내 대결을 성사시키고 공식 전적과 랭킹을 쌓아보세요.
-          </p>
-          <div class="hero-actions">
-            <button class="btn btn-green btn-lg" id="heroBattleBtn">팀 대결 둘러보기</button>
-            <button class="btn btn-hero-ghost btn-lg" id="heroTeamsBtn">팀 랭킹 · 크루 창단</button>
-          </div>
-          <div class="hero-metrics">
-            <div class="metric">
-              <span class="metric-num num" id="statMercenary">-</span>
-              <span class="metric-label">모집 중 용병</span>
-            </div>
-            <div class="metric-sep"></div>
-            <div class="metric">
-              <span class="metric-num num" id="statBattle">-</span>
-              <span class="metric-label">진행 중 팀 대결</span>
-            </div>
-            <div class="metric-sep"></div>
-            <div class="metric">
-              <span class="metric-num num" id="statTeams">-</span>
-              <span class="metric-label">등록 크루</span>
-            </div>
-            <div class="metric-sep"></div>
-            <div class="metric">
-              <span class="metric-num metric-text" id="statMyStatus">비로그인</span>
-              <span class="metric-label">내 상태</span>
-            </div>
+
+          <div class="hero-feature" id="heroSpotlight">
+            <!-- Featured Matchup 3D Emerald Glass Card -->
           </div>
         </div>
+      </div>
 
-        <div class="hero-feature" id="heroSpotlight">
-          <!-- Featured Matchup Glass Card -->
+      <!-- 03 · PLATFORM SCOREBOARD STRIP -->
+      <div class="hero-scoreboard">
+        <div class="container scoreboard-grid">
+          <div class="score-cell">
+            <span class="score-num" id="statMercenary">-</span>
+            <span class="score-label">모집 중 용병</span>
+          </div>
+          <div class="score-cell">
+            <span class="score-num" id="statBattle">-</span>
+            <span class="score-label">진행 중 팀 대결</span>
+          </div>
+          <div class="score-cell">
+            <span class="score-num" id="statTeams">-</span>
+            <span class="score-label">등록 크루</span>
+          </div>
+          <div class="score-cell score-cell-status">
+            <span class="score-status-val" id="statMyStatus">비로그인</span>
+            <span class="score-label">내 상태</span>
+          </div>
         </div>
       </div>
     </section>
@@ -103,10 +108,19 @@
     <div class="container main-content">
       <!-- VIEW: MATCHES HUB -->
       <section id="view-matches" class="view">
-        <!-- Plab Football-style Interactive Date Rail -->
+        <!-- 04 · MATCHDAY DISCOVERY HEADER -->
+        <div class="matchday-head">
+          <div class="matchday-title-group">
+            <span class="matchday-word">MATCHDAY</span>
+            <span class="matchday-sub">매치</span>
+          </div>
+          <span class="matchday-month num" id="matchdayMonth">2026. 12</span>
+        </div>
+
+        <!-- Interactive Date Rail -->
         <div class="date-rail" id="dateRail" aria-label="날짜별 매치 필터"></div>
 
-        <!-- Airbnb-inspired Unified Search & Filter Bar -->
+        <!-- Unified Dark Search & Filter Bar -->
         <div class="search-bar-shell">
           <div class="mode-pills" id="modeSegment" role="tablist">
             <button class="mode-pill active" data-match-type="">전체</button>
@@ -114,102 +128,105 @@
             <button class="mode-pill" data-match-type="TEAM_BATTLE">팀 대결</button>
           </div>
 
-          <div class="search-divider"></div>
-
           <div class="search-field-wrap">
-            <svg class="ic ic-sm muted-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span class="search-prefix">검색</span>
             <input id="searchInput" class="search-bare" type="search" placeholder="구장, 팀 이름, 매치 제목 검색" />
           </div>
 
-          <div class="search-divider"></div>
+          <div class="search-right-controls">
+            <select id="statusFilter" class="select-bare" aria-label="매치 상태 필터">
+              <option value="">모든 상태</option>
+              <option value="RECRUITING">모집 중</option>
+              <option value="FULL">정원 마감</option>
+              <option value="CLOSED">매치 확정</option>
+              <option value="COMPLETED">경기 완료</option>
+              <option value="CANCELLED">취소됨</option>
+            </select>
 
-          <select id="statusFilter" class="select-bare" aria-label="매치 상태 필터">
-            <option value="">모든 상태</option>
-            <option value="RECRUITING">모집 중</option>
-            <option value="FULL">정원 마감</option>
-            <option value="CLOSED">매치 확정</option>
-            <option value="COMPLETED">경기 완료</option>
-            <option value="CANCELLED">취소됨</option>
-          </select>
-
-          <button id="refreshMatchesBtn" class="btn-circle" title="목록 새로고침" aria-label="새로고침">
-            <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          </button>
+            <button id="refreshMatchesBtn" class="btn-circle" title="목록 새로고침" aria-label="새로고침">
+              <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+          </div>
         </div>
 
-        <!-- Category Rail -->
-        <div class="category-rail" id="sportChips">
-          <button class="cat-tab active" data-sport="">전체 종목</button>
-          <button class="cat-tab" data-sport="FUTSAL">풋살</button>
-          <button class="cat-tab" data-sport="SOCCER">축구</button>
-          <button class="cat-tab" data-sport="BASKETBALL">농구</button>
-          <button class="cat-tab" data-sport="BADMINTON">배드민턴</button>
+        <!-- Category Rail + Match Count -->
+        <div class="category-row">
+          <div class="category-rail" id="sportChips">
+            <button class="cat-tab active" data-sport="">전체 종목</button>
+            <button class="cat-tab" data-sport="FUTSAL">풋살</button>
+            <button class="cat-tab" data-sport="SOCCER">축구</button>
+            <button class="cat-tab" data-sport="BASKETBALL">농구</button>
+            <button class="cat-tab" data-sport="BADMINTON">배드민턴</button>
+          </div>
+          <span class="match-count-label num" id="matchesCountLabel"></span>
         </div>
 
-        <!-- Rich 2-Column Editorial Hub (Photo Match Grid + Live Sidebar) -->
-        <div class="hub-layout">
-          <div class="hub-main">
-            <div id="matchesGrid" class="matches-grid"></div>
+        <!-- 05 · MATCH CARDS GRID -->
+        <div id="matchesGrid" class="matches-grid"></div>
+
+        <!-- 06 & 07 · CAMPUS LEAGUE STANDINGS + NO-SHOW GUARD -->
+        <div class="hub-bottom-grid">
+          <!-- 06 · Campus League Standings -->
+          <div class="side-card standings-card">
+            <div class="standings-accent-bar" aria-hidden="true"></div>
+            <div class="side-head">
+              <h3>캠퍼스 팀 랭킹</h3>
+              <button class="link-btn" id="sideMoreTeamsBtn">전체 보기 ↗</button>
+            </div>
+            <div class="standings-col-head">
+              <span>순위</span>
+              <span>크루 / 공식 전적</span>
+              <span class="col-pts">승점</span>
+            </div>
+            <div id="sideRankings" class="side-rankings"></div>
           </div>
 
-          <aside class="hub-sidebar">
-            <!-- Mini Live Standings -->
-            <div class="side-card">
-              <div class="side-head">
-                <h3>캠퍼스 팀 랭킹</h3>
-                <button class="link-btn" id="sideMoreTeamsBtn">전체 보기</button>
-              </div>
-              <div id="sideRankings" class="side-rankings"></div>
+          <!-- 07 · No-Show Guard -->
+          <div class="side-card guard-card">
+            <div class="side-head">
+              <h3>노쇼 가드 · 운영 규칙</h3>
+              <span class="tag tag-guard">자동 보호</span>
             </div>
+            <div class="rule-list">
+              <div class="rule-item">
+                <div class="rule-num">01</div>
+                <div class="rule-copy">
+                  <strong>시간 중복 원천 차단</strong>
+                  <div class="muted">같은 시간대 매치·팀 대결 이중 신청 불가</div>
+                </div>
+              </div>
+              <div class="rule-item">
+                <div class="rule-num">02</div>
+                <div class="rule-copy">
+                  <strong>대기열 1순위 자동 승급</strong>
+                  <div class="muted">확정자 취소 시 FIFO 순번 즉시 자동 확정</div>
+                </div>
+              </div>
+              <div class="rule-item">
+                <div class="rule-num rule-num-amber">03</div>
+                <div class="rule-copy">
+                  <strong>노쇼 2회 누적 자동 제한</strong>
+                  <div class="muted">개인·팀 모두 무단 불참 2회 시 신청 차단</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
 
-            <!-- MatchUp No-Show Guard Summary -->
-            <div class="side-card">
-              <div class="side-head">
-                <h3>노쇼 가드 · 운영 규칙</h3>
-                <span class="tag tag-green">자동 보호</span>
-              </div>
-              <div class="rule-list">
-                <div class="rule-item">
-                  <div class="rule-icon">
-                    <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-                  </div>
-                  <div>
-                    <strong>시간 중복 원천 차단</strong>
-                    <div class="muted">같은 시간대 매치·팀 대결 이중 신청 불가</div>
-                  </div>
-                </div>
-                <div class="rule-item">
-                  <div class="rule-icon">
-                    <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
-                  </div>
-                  <div>
-                    <strong>대기열 1순위 자동 승급</strong>
-                    <div class="muted">확정자 취소 시 FIFO 순번 즉시 자동 확정</div>
-                  </div>
-                </div>
-                <div class="rule-item">
-                  <div class="rule-icon rule-icon-rose">
-                    <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
-                  </div>
-                  <div>
-                    <strong>노쇼 2회 누적 자동 제한</strong>
-                    <div class="muted">개인·팀 모두 무단 불참 2회 시 신청 차단</div>
-                  </div>
-                </div>
-              </div>
+        <!-- 08 · FULL-WIDTH TEAM CHALLENGE BANNER -->
+        <div class="promo-card promo-wide">
+          <div class="promo-scrim"></div>
+          <div class="promo-wide-inner">
+            <div class="promo-content">
+              <span class="promo-kicker">TEAM CHALLENGE</span>
+              <h4>우리 크루로 팀 대결에 도전하세요</h4>
+              <p>팀을 창단하면 홈 매치를 개설하거나 다른 팀에게 출사표를 보낼 수 있습니다.</p>
             </div>
-
-            <!-- Crew Challenge Promo Banner -->
-            <div class="promo-card">
-              <div class="promo-scrim"></div>
-              <div class="promo-content">
-                <span class="promo-kicker">TEAM CHALLENGE</span>
-                <h4>우리 크루로 팀 대결에 도전하세요</h4>
-                <p>팀을 창단하면 홈 매치를 개설하거나 다른 팀에게 출사표를 보낼 수 있습니다.</p>
-                <button class="btn btn-green btn-sm" id="sideCreateTeamBtn">크루 창단하기</button>
-              </div>
+            <div class="promo-cta-col">
+              <button class="btn btn-emerald btn-lg" id="sideCreateTeamBtn">크루 창단하기 ↗</button>
+              <span class="promo-tagline">RISE AS ONE.</span>
             </div>
-          </aside>
+          </div>
         </div>
       </section>
 
@@ -523,6 +540,14 @@
         </div>
       </section>
     </div>
+
+    <!-- 09 · SITE FOOTER -->
+    <footer class="container site-footer">
+      <div class="footer-inner">
+        <span class="footer-brand">Match<span class="brand-u">U</span></span>
+        <span class="footer-meta">2026 CAMPUS FUTSAL &amp; SPORTS LEAGUE</span>
+      </div>
+    </footer>
   </main>
 
   <!-- MODAL: AUTH -->
