@@ -1,0 +1,1199 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb } from '../src/db.js';
+import { createApp } from '../src/app.js';
+
+async function startTestServer(dbPath = ':memory:') {
+  const db = openDb(dbPath, { seed: true });
+  const { app } = createApp(db, { jwtSecret: 'test-secret-key-for-matchup-unit-tests-1234' });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function req(method, path, { token, body } = {}) {
+    const headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, headers: res.headers, data };
+  }
+
+  async function login(username, password = 'MatchUp123!') {
+    const res = await req('POST', '/api/auth/login', { body: { username, password } });
+    assert.equal(res.status, 200, `Login failed for ${username}: ${JSON.stringify(res.data)}`);
+    return res.data;
+  }
+
+  async function close() {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+
+  return { db, baseUrl, req, login, close };
+}
+
+test('T01: 회원가입, 비밀번호 해시 저장, 중복 가입 차단 및 로그인/인증 검사', async () => {
+  const ctx = await startTestServer();
+  try {
+    // 1. 정상 회원가입
+    const reg = await ctx.req('POST', '/api/auth/register', {
+      body: {
+        username: 'rookie_fw',
+        name: '신입공격수',
+        password: 'Password123!',
+        role: 'PLAYER',
+        position: 'FW',
+      },
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.data.user.username, 'rookie_fw');
+    assert.equal(reg.data.user.role, 'PLAYER');
+    assert.ok(reg.data.accessToken);
+
+    // 2. DB에 평문 비밀번호가 저장되지 않았는지 확인
+    const row = ctx.db.prepare('SELECT password_hash, salt FROM users WHERE username = ?').get('rookie_fw');
+    assert.notEqual(row.password_hash, 'Password123!');
+    assert.equal(row.password_hash.length, 128);
+    assert.equal(row.salt.length, 32);
+
+    // 3. 동일 아이디 중복 가입 409 거절
+    const dupReg = await ctx.req('POST', '/api/auth/register', {
+      body: { username: 'rookie_fw', name: '중복', password: 'Password123!', role: 'PLAYER' },
+    });
+    assert.equal(dupReg.status, 409);
+    assert.equal(dupReg.data.error.code, 'USERNAME_TAKEN');
+
+    // 4. ADMIN 역할 자가 가입 400 차단
+    const adminReg = await ctx.req('POST', '/api/auth/register', {
+      body: { username: 'fake_admin', name: '가짜관리자', password: 'Password123!', role: 'ADMIN' },
+    });
+    assert.equal(adminReg.status, 400);
+
+    // 5. 인증 없이 보호 API 호출 401 거절
+    const noAuth = await ctx.req('GET', '/api/me');
+    assert.equal(noAuth.status, 401);
+    assert.equal(noAuth.data.error.code, 'TOKEN_REQUIRED');
+
+    // 6. 잘못된 비밀번호 로그인 401 거절
+    const badLogin = await ctx.req('POST', '/api/auth/login', {
+      body: { username: 'rookie_fw', password: 'WrongPassword!' },
+    });
+    assert.equal(badLogin.status, 401);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T02: 역할·소유권 접근 권한 검사 (매치 개설·수정·마감·셀프 참가 금지)', async () => {
+  const ctx = await startTestServer();
+  try {
+    const player1 = await ctx.login('player1');
+    const host1 = await ctx.login('host1');
+    const host2 = await ctx.login('host2');
+
+    const newMatchPayload = {
+      title: '목요일 저녁 풋살',
+      sport: 'FUTSAL',
+      location: '전북대 C구장',
+      startTime: '2026-12-24T19:00',
+      endTime: '2026-12-24T21:00',
+      fee: 5000,
+      maxPlayers: 6,
+    };
+
+    // 1. PLAYER는 매치 개설 불가 (403)
+    const pCreate = await ctx.req('POST', '/api/matches', {
+      token: player1.accessToken,
+      body: newMatchPayload,
+    });
+    assert.equal(pCreate.status, 403);
+
+    // 2. HOST1 매치 개설 성공 (201 + Location)
+    const hCreate = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: newMatchPayload,
+    });
+    assert.equal(hCreate.status, 201);
+    assert.ok(hCreate.headers.get('location').includes(`/api/matches/${hCreate.data.match.id}`));
+    const matchId = hCreate.data.match.id;
+
+    // 3. HOST1 본인이 개설한 매치에 용병 셀프 참가 불가 (403 SELF_JOIN_FORBIDDEN)
+    const selfJoin = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: host1.accessToken,
+      body: { position: 'MF' },
+    });
+    assert.equal(selfJoin.status, 403);
+    assert.equal(selfJoin.data.error.code, 'SELF_JOIN_FORBIDDEN');
+
+    // 4. 타 호스트(HOST2)가 HOST1 매치 수정·취소·마감 불가 (403)
+    const otherEdit = await ctx.req('PATCH', `/api/matches/${matchId}`, {
+      token: host2.accessToken,
+      body: { title: '탈취 시도' },
+    });
+    assert.equal(otherEdit.status, 403);
+
+    const otherCancel = await ctx.req('POST', `/api/matches/${matchId}/cancel`, {
+      token: host2.accessToken,
+      body: { reason: '타인이 취소를 시도하는 사유입니다' },
+    });
+    assert.equal(otherCancel.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T03: 정원 마감, 대기열 등록, 확정자 취소 시 FIFO 자동 승급 및 정원 복구', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p1 = await ctx.login('player1');
+    const p2 = await ctx.login('player2');
+    const p3 = await ctx.login('player3');
+
+    // 정원 2명 매치 개설
+    const created = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '대기열 승급 테스트 매치',
+        sport: 'FUTSAL',
+        location: '테스트 구장',
+        startTime: '2026-12-25T15:00',
+        endTime: '2026-12-25T17:00',
+        fee: 4000,
+        maxPlayers: 2,
+      },
+    });
+    const matchId = created.data.match.id;
+
+    // player1, player2 -> CONFIRMED, 매치 FULL 전환
+    const j1 = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: p1.accessToken });
+    assert.equal(j1.status, 201);
+    assert.equal(j1.data.participation.status, 'CONFIRMED');
+    assert.equal(j1.data.match.status, 'RECRUITING');
+
+    const j2 = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: p2.accessToken });
+    assert.equal(j2.status, 201);
+    assert.equal(j2.data.participation.status, 'CONFIRMED');
+    assert.equal(j2.data.match.status, 'FULL');
+    assert.equal(j2.data.match.confirmedCount, 2);
+
+    // player3 -> WAITLISTED
+    const j3 = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: p3.accessToken });
+    assert.equal(j3.status, 201);
+    assert.equal(j3.data.participation.status, 'WAITLISTED');
+    assert.equal(j3.data.match.waitlistCount, 1);
+
+    // 타인(player2)이 player1의 참가 취소 시도 -> 403
+    const forbiddenCancel = await ctx.req('POST', `/api/participations/${j1.data.participation.id}/cancel`, {
+      token: p2.accessToken,
+    });
+    assert.equal(forbiddenCancel.status, 403);
+
+    // player1 본인 취소 -> player3 자동 승급 (CONFIRMED), 매치는 여전히 FULL
+    const cancel1 = await ctx.req('POST', `/api/participations/${j1.data.participation.id}/cancel`, {
+      token: p1.accessToken,
+    });
+    assert.equal(cancel1.status, 200);
+    assert.equal(cancel1.data.cancelled.status, 'CANCELLED');
+    assert.equal(cancel1.data.promoted.userId, p3.user.id);
+    assert.equal(cancel1.data.promoted.status, 'CONFIRMED');
+    assert.equal(cancel1.data.match.status, 'FULL');
+    assert.equal(cancel1.data.match.confirmedCount, 2);
+
+    // 대기자 없는 상태에서 player2 취소 -> FULL에서 RECRUITING으로 자동 복구!
+    const cancel2 = await ctx.req('POST', `/api/participations/${j2.data.participation.id}/cancel`, {
+      token: p2.accessToken,
+    });
+    assert.equal(cancel2.status, 200);
+    assert.equal(cancel2.data.promoted, null);
+    assert.equal(cancel2.data.match.status, 'RECRUITING');
+    assert.equal(cancel2.data.match.confirmedCount, 1);
+
+    // 감사 로그에 AUTO_PROMOTE의 causeLogId가 연결되어 있는지 확인
+    const detail = await ctx.req('GET', `/api/matches/${matchId}`);
+    const autoPromoteLog = detail.data.logs.find((l) => l.action === 'AUTO_PROMOTE');
+    assert.ok(autoPromoteLog);
+    assert.ok(autoPromoteLog.causeLogId > 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T04: 중복 요청(연속 2회), 시간대 중복(TIME_CONFLICT), 노쇼 페널티 차단', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p1 = await ctx.login('player1');
+    const p4 = await ctx.login('player4'); // 초기 데이터: noShowCount=2, penaltyActive=true
+
+    // 1. 초기 매치 #1(12-20 19:00~21:00)에 이미 참가한 player1이 재신청 -> 409 ALREADY_JOINED
+    const dupJoin = await ctx.req('POST', '/api/matches/1/participations', { token: p1.accessToken });
+    assert.equal(dupJoin.status, 409);
+    assert.equal(dupJoin.data.error.code, 'ALREADY_JOINED');
+
+    // 2. 초기 매치 #2(12-20 20:00~22:00)는 매치 #1과 시간이 겹침 -> player1 신청 시 409 TIME_CONFLICT!
+    const overlapJoin = await ctx.req('POST', '/api/matches/2/participations', { token: p1.accessToken });
+    assert.equal(overlapJoin.status, 409);
+    assert.equal(overlapJoin.data.error.code, 'TIME_CONFLICT');
+
+    // 3. 매치 #3(12-21 10:00~12:00)에 player1 연속 2회 요청 -> 1회 성공(201), 2회 중복 거절(409)
+    const first = await ctx.req('POST', '/api/matches/3/participations', { token: p1.accessToken });
+    const second = await ctx.req('POST', '/api/matches/3/participations', { token: p1.accessToken });
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 409);
+    assert.equal(second.data.error.code, 'ALREADY_JOINED');
+
+    // 4. 페널티 계정 player4가 매치 #3 신청 -> 403 PENALTY_RESTRICTED
+    const penaltyJoin = await ctx.req('POST', '/api/matches/3/participations', { token: p4.accessToken });
+    assert.equal(penaltyJoin.status, 403);
+    assert.equal(penaltyJoin.data.error.code, 'PENALTY_RESTRICTED');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T05: 모집 확정(CLOSED), 출석·노쇼 기록 → 노쇼 2회 자동 페널티 발동 → 경기 완료 및 관리자 해제', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p1 = await ctx.login('player1');
+    const p3 = await ctx.login('player3'); // 초기 noShowCount=1, penaltyActive=false
+    const admin1 = await ctx.login('admin1', 'Admin1234!');
+
+    // 초기 매치 #4는 host1 담당, CLOSED 상태, player1과 player3이 CONFIRMED
+    const detailBefore = await ctx.req('GET', '/api/matches/4');
+    const p1Part = detailBefore.data.participations.find((p) => p.userId === p1.user.id);
+    const p3Part = detailBefore.data.participations.find((p) => p.userId === p3.user.id);
+
+    // 1. CLOSED 상태에서는 플레이어 자진 취소 불가 (409)
+    const lateCancel = await ctx.req('POST', `/api/participations/${p1Part.id}/cancel`, {
+      token: p1.accessToken,
+    });
+    assert.equal(lateCancel.status, 409);
+    assert.equal(lateCancel.data.error.code, 'INVALID_STATE');
+
+    // 2. 출석 체크 미완료 상태에서 경기 완료 시도 -> 409 UNCHECKED_PARTICIPANTS
+    const prematureComplete = await ctx.req('POST', '/api/matches/4/complete', {
+      token: host1.accessToken,
+    });
+    assert.equal(prematureComplete.status, 409);
+    assert.equal(prematureComplete.data.error.code, 'UNCHECKED_PARTICIPANTS');
+
+    // 3. player1 출석 처리
+    const att = await ctx.req('POST', `/api/participations/${p1Part.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'ATTENDED' },
+    });
+    assert.equal(att.status, 200);
+    assert.equal(att.data.participation.status, 'ATTENDED');
+    assert.equal(att.data.penaltyTriggered, false);
+
+    // 4. player3 노쇼 처리 -> 누적 2회 도달 -> 자동 페널티 발동!
+    const noShow = await ctx.req('POST', `/api/participations/${p3Part.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'NO_SHOW' },
+    });
+    assert.equal(noShow.status, 200);
+    assert.equal(noShow.data.participation.status, 'NO_SHOW');
+    assert.equal(noShow.data.participant.noShowCount, 2);
+    assert.equal(noShow.data.participant.penaltyActive, true);
+    assert.equal(noShow.data.penaltyTriggered, true);
+
+    // 5. 이제 player3은 신규 매치 #3 신청 시 403 PENALTY_RESTRICTED로 차단됨!
+    const blocked = await ctx.req('POST', '/api/matches/3/participations', { token: p3.accessToken });
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.data.error.code, 'PENALTY_RESTRICTED');
+
+    // 6. 모든 확정자 체크 완료 -> 경기 완료(COMPLETED) 성공
+    const completed = await ctx.req('POST', '/api/matches/4/complete', { token: host1.accessToken });
+    assert.equal(completed.status, 200);
+    assert.equal(completed.data.match.status, 'COMPLETED');
+
+    // 7. COMPLETED 매치는 취소 불가 (409)
+    const cancelCompleted = await ctx.req('POST', '/api/matches/4/cancel', {
+      token: host1.accessToken,
+      body: { reason: '이미 끝난 경기를 취소하려는 시도' },
+    });
+    assert.equal(cancelCompleted.status, 409);
+
+    // 8. 일반 호스트는 페널티 해제 불가(403), 관리자(ADMIN)가 해제 후 player3 정상 신청 가능!
+    const hostReset = await ctx.req('POST', `/api/users/${p3.user.id}/reset-penalty`, {
+      token: host1.accessToken,
+      body: { reason: '권한 없는 해제 시도입니다' },
+    });
+    assert.equal(hostReset.status, 403);
+
+    const adminReset = await ctx.req('POST', `/api/users/${p3.user.id}/reset-penalty`, {
+      token: admin1.accessToken,
+      body: { reason: '질병 진단서 확인 후 노쇼 페널티 해제' },
+    });
+    assert.equal(adminReset.status, 200);
+    assert.equal(adminReset.data.user.noShowCount, 0);
+    assert.equal(adminReset.data.user.penaltyActive, false);
+
+    const joinAfterReset = await ctx.req('POST', '/api/matches/3/participations', { token: p3.accessToken });
+    assert.equal(joinAfterReset.status, 201);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T06: 매치 취소(비활성화) 시 참가자 일괄 해제 및 시간표 복구 + 정원 증원 시 자동 승급', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p1 = await ctx.login('player1');
+
+    // 1. 매치 #1(FULL, maxPlayers=2, 대기자 player3 있음) 정원을 3명으로 증원 -> player3 자동 승급!
+    const expanded = await ctx.req('PATCH', '/api/matches/1', {
+      token: host1.accessToken,
+      body: { maxPlayers: 3 },
+    });
+    assert.equal(expanded.status, 200);
+    assert.equal(expanded.data.promoted.length, 1);
+    assert.equal(expanded.data.match.confirmedCount, 3);
+    assert.equal(expanded.data.match.status, 'FULL');
+
+    // 2. 참가자 존재 시 경기 시간 변경 시도 -> 409 PARTICIPANTS_EXIST
+    const changeTime = await ctx.req('PATCH', '/api/matches/1', {
+      token: host1.accessToken,
+      body: { startTime: '2026-12-20T18:00', endTime: '2026-12-20T20:00' },
+    });
+    assert.equal(changeTime.status, 409);
+    assert.equal(changeTime.data.error.code, 'PARTICIPANTS_EXIST');
+
+    // 3. 사유 5자 미만 매치 취소 -> 400 BAD_INPUT
+    const shortReason = await ctx.req('POST', '/api/matches/1/cancel', {
+      token: host1.accessToken,
+      body: { reason: '비옴' },
+    });
+    assert.equal(shortReason.status, 400);
+
+    // 4. 매치 #1 정상 취소 -> 참가자 3명 일괄 MATCH_CANCELLED, 이제 player1은 겹치던 매치 #2 신청 가능!
+    const cancelled = await ctx.req('POST', '/api/matches/1/cancel', {
+      token: host1.accessToken,
+      body: { reason: '폭우로 인해 야외 인조잔디 구장 사용 불가' },
+    });
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.data.match.status, 'CANCELLED');
+    assert.equal(cancelled.data.affectedParticipants, 3);
+
+    const joinM2Now = await ctx.req('POST', '/api/matches/2/participations', { token: p1.accessToken });
+    assert.equal(joinM2Now.status, 201);
+    assert.equal(joinM2Now.data.participation.status, 'CONFIRMED');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T07: 트랜잭션 실패 주입(Fault Injection) — 자동 승급 및 노쇼 페널티 중간 오류 시 전체 롤백 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p1 = await ctx.login('player1');
+    const host1 = await ctx.login('host1');
+
+    // A. 자동 승급 이력 저장 실패 트리거 설치 -> 매치 #1에서 player1 취소 시도
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_auto_promote
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action = 'AUTO_PROMOTE'
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during AUTO_PROMOTE');
+      END;
+    `);
+
+    const m1Before = await ctx.req('GET', '/api/matches/1');
+    const p1PartM1 = m1Before.data.participations.find((p) => p.username === 'player1');
+    const logCountBeforeA = m1Before.data.logs.length;
+
+    const failedCancel = await ctx.req('POST', `/api/participations/${p1PartM1.id}/cancel`, {
+      token: p1.accessToken,
+    });
+    assert.equal(failedCancel.status, 500);
+
+    // 롤백 검증: player1 여전히 CONFIRMED, player3 여전히 WAITLISTED, 로그 수 불변!
+    const m1After = await ctx.req('GET', '/api/matches/1');
+    assert.equal(m1After.data.participations.find((p) => p.username === 'player1').status, 'CONFIRMED');
+    assert.equal(m1After.data.participations.find((p) => p.username === 'player3').status, 'WAITLISTED');
+    assert.equal(m1After.data.match.confirmedCount, 2);
+    assert.equal(m1After.data.logs.length, logCountBeforeA);
+
+    ctx.db.exec('DROP TRIGGER fail_on_auto_promote;');
+
+    // B. 페널티 발동 로그 저장 실패 트리거 설치 -> 매치 #4에서 player3(노쇼 1회) 노쇼 처리 시도
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_penalty_log
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action = 'PENALTY_TRIGGERED'
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during PENALTY_TRIGGERED');
+      END;
+    `);
+
+    const m4Before = await ctx.req('GET', '/api/matches/4');
+    const p3PartM4 = m4Before.data.participations.find((p) => p.username === 'player3');
+    const logCountBeforeB = m4Before.data.logs.length;
+
+    const failedNoShow = await ctx.req('POST', `/api/participations/${p3PartM4.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'NO_SHOW' },
+    });
+    assert.equal(failedNoShow.status, 500);
+
+    // 롤백 검증: participation 여전히 CONFIRMED, player3의 no_show_count 여전히 1, penalty_active 여전히 0!
+    const m4After = await ctx.req('GET', '/api/matches/4');
+    assert.equal(m4After.data.participations.find((p) => p.username === 'player3').status, 'CONFIRMED');
+    assert.equal(m4After.data.logs.length, logCountBeforeB);
+    const p3Row = ctx.db.prepare('SELECT no_show_count, penalty_active FROM users WHERE username = ?').get('player3');
+    assert.equal(p3Row.no_show_count, 1);
+    assert.equal(p3Row.penalty_active, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T08: 서버 재시작 영속성 및 OpenAPI/Health 엔드포인트 확인', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'matchup-persist-'));
+  const dbPath = join(dir, 'persist.sqlite');
+  let createdMatchId;
+
+  // 1차 실행: 매치 생성 및 참가
+  const ctx1 = await startTestServer(dbPath);
+  try {
+    const health = await ctx1.req('GET', '/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.data.ok, true);
+
+    const spec = await ctx1.req('GET', '/api/openapi.json');
+    assert.equal(spec.status, 200);
+    assert.equal(spec.data.info.title, 'MatchU API');
+
+    const host1 = await ctx1.login('host1');
+    const p1 = await ctx1.login('player1');
+    const created = await ctx1.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '영속성 확인용 매치',
+        sport: 'SOCCER',
+        location: '전주 월드컵 보조구장',
+        startTime: '2026-12-28T14:00',
+        endTime: '2026-12-28T16:00',
+        fee: 6000,
+        maxPlayers: 11,
+      },
+    });
+    createdMatchId = created.data.match.id;
+    await ctx1.req('POST', `/api/matches/${createdMatchId}/participations`, { token: p1.accessToken });
+  } finally {
+    await ctx1.close();
+  }
+
+  // 2차 실행(재시작): 동일 DB 파일에서 그대로 조회되는지 확인
+  const ctx2 = await startTestServer(dbPath);
+  try {
+    const detail = await ctx2.req('GET', `/api/matches/${createdMatchId}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.data.match.title, '영속성 확인용 매치');
+    assert.equal(detail.data.match.confirmedCount, 1);
+    assert.equal(detail.data.participations.length, 1);
+    assert.equal(detail.data.participations[0].username, 'player1');
+  } finally {
+    await ctx2.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T09: 입력값 경계 검증 (종료<=시작, 정원 범위 초과, 음수 참가비, 잘못된 ID)', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+
+    // 종료 시각이 시작 시각보다 이르거나 같은 경우 -> 400
+    const badTime = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '잘못된 시간 매치',
+        sport: 'FUTSAL',
+        location: '테스트 구장',
+        startTime: '2026-12-26T20:00',
+        endTime: '2026-12-26T19:00',
+        fee: 5000,
+        maxPlayers: 6,
+      },
+    });
+    assert.equal(badTime.status, 400);
+
+    // 정원 1명(최소 2명 미만) -> 400
+    const badCap = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '정원 부족 매치',
+        sport: 'FUTSAL',
+        location: '테스트 구장',
+        startTime: '2026-12-26T19:00',
+        endTime: '2026-12-26T21:00',
+        fee: 5000,
+        maxPlayers: 1,
+      },
+    });
+    assert.equal(badCap.status, 400);
+
+    // 음수 참가비 -> 400
+    const badFee = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '음수 참가비 매치',
+        sport: 'FUTSAL',
+        location: '테스트 구장',
+        startTime: '2026-12-26T19:00',
+        endTime: '2026-12-26T21:00',
+        fee: -1000,
+        maxPlayers: 6,
+      },
+    });
+    assert.equal(badFee.status, 400);
+
+    // 잘못된 ID 형식 -> 400, 존재하지 않는 ID -> 404
+    const badId = await ctx.req('GET', '/api/matches/abc');
+    assert.equal(badId.status, 400);
+    const missingId = await ctx.req('GET', '/api/matches/99999');
+    assert.equal(missingId.status, 404);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T10: 매치 취소(비활성화) 도중 감사 로그 오류 주입 시 전체 롤백 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_cancel_match_log
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action = 'CANCEL_MATCH'
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during CANCEL_MATCH');
+      END;
+    `);
+
+    const before = await ctx.req('GET', '/api/matches/1');
+    const failed = await ctx.req('POST', '/api/matches/1/cancel', {
+      token: host1.accessToken,
+      body: { reason: '폭우로 인한 매치 취소 테스트 사유입니다' },
+    });
+    assert.equal(failed.status, 500);
+
+    const after = await ctx.req('GET', '/api/matches/1');
+    assert.equal(after.data.match.status, 'FULL');
+    assert.equal(after.data.match.confirmedCount, before.data.match.confirmedCount);
+    assert.equal(after.data.participations.filter((p) => p.status === 'CONFIRMED').length, 2);
+    assert.equal(after.data.participations.filter((p) => p.status === 'WAITLISTED').length, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T11: 팀(크루) 창단, 중복 팀명 차단, 가입·탈퇴 및 팀장 탈퇴 금지', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p2 = await ctx.login('player2');
+    const p3 = await ctx.login('player3');
+
+    // 1. player2 새 팀 창단 -> 생성자가 자동으로 CAPTAIN
+    const created = await ctx.req('POST', '/api/teams', {
+      token: p2.accessToken,
+      body: {
+        name: '전주 번개 FC',
+        sport: 'FUTSAL',
+        skillLevel: 'INTERMEDIATE',
+        color: '#8b5cf6',
+        description: '야간 풋살 친선팀입니다.',
+      },
+    });
+    assert.equal(created.status, 201);
+    const teamId = created.data.team.id;
+    assert.equal(created.data.team.captainId, p2.user.id);
+    assert.equal(created.data.team.memberCount, 1);
+
+    // 2. 중복 팀명 창단 -> 409 TEAM_NAME_TAKEN
+    const dup = await ctx.req('POST', '/api/teams', {
+      token: p3.accessToken,
+      body: { name: '전주 번개 FC', sport: 'FUTSAL' },
+    });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.data.error.code, 'TEAM_NAME_TAKEN');
+
+    // 3. player3 팀 가입 -> 중복 가입 409 -> 탈퇴 성공
+    const joined = await ctx.req('POST', `/api/teams/${teamId}/join`, { token: p3.accessToken });
+    assert.equal(joined.status, 201);
+    assert.equal(joined.data.team.memberCount, 2);
+
+    const dupJoin = await ctx.req('POST', `/api/teams/${teamId}/join`, { token: p3.accessToken });
+    assert.equal(dupJoin.status, 409);
+
+    const left = await ctx.req('POST', `/api/teams/${teamId}/leave`, { token: p3.accessToken });
+    assert.equal(left.status, 200);
+    assert.equal(left.data.team.memberCount, 1);
+
+    // 4. 팀장(player2) 직접 탈퇴 금지 -> 409 CAPTAIN_CANNOT_LEAVE
+    const capLeave = await ctx.req('POST', `/api/teams/${teamId}/leave`, { token: p2.accessToken });
+    assert.equal(capLeave.status, 409);
+    assert.equal(capLeave.data.error.code, 'CAPTAIN_CANNOT_LEAVE');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T12: 용병 매치 포지션 균형 A/B 팀 배정, 수동 팀 스왑 및 스코어 기록 완료', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const host2 = await ctx.login('host2');
+    const p1 = await ctx.login('player1');
+    const p3 = await ctx.login('player3');
+
+    // 타 호스트(host2)는 매치 #1 팀 배정 불가 -> 403
+    const forbiddenAssign = await ctx.req('POST', '/api/matches/1/assign-teams', { token: host2.accessToken });
+    assert.equal(forbiddenAssign.status, 403);
+
+    // host1 포지션 균형 팀 배정 -> RED 1명, BLUE 1명
+    const assigned = await ctx.req('POST', '/api/matches/1/assign-teams', { token: host1.accessToken });
+    assert.equal(assigned.status, 200);
+    assert.equal(assigned.data.teamACount, 1);
+    assert.equal(assigned.data.teamBCount, 1);
+
+    // 수동 팀 스왑 -> player1을 B팀으로 변경
+    const p1Part = assigned.data.participations.find((p) => p.userId === p1.user.id);
+    const swapped = await ctx.req('PATCH', `/api/participations/${p1Part.id}/team`, {
+      token: host1.accessToken,
+      body: { team: 'B' },
+    });
+    assert.equal(swapped.status, 200);
+    assert.equal(swapped.data.participation.team, 'B');
+
+    // 매치 #4(CLOSED) 출석 체크 후 최종 스코어(5:3)와 함께 완료
+    const m4 = await ctx.req('GET', '/api/matches/4');
+    for (const p of m4.data.participations) {
+      await ctx.req('POST', `/api/participations/${p.id}/attendance`, {
+        token: host1.accessToken,
+        body: { status: 'ATTENDED' },
+      });
+    }
+    const done = await ctx.req('POST', '/api/matches/4/complete', {
+      token: host1.accessToken,
+      body: { scoreA: 5, scoreB: 3 },
+    });
+    assert.equal(done.status, 200);
+    assert.equal(done.data.match.status, 'COMPLETED');
+    assert.equal(done.data.match.scoreA, 5);
+    assert.equal(done.data.match.scoreB, 3);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T13: 팀 대결 신청 권한·셀프 대결 금지·페널티 팀 차단·팀 시간 중복 차단', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1'); // 팀 #1 전북대 불꽃 FC 팀장
+    const player2 = await ctx.login('player2'); // 팀 #1 멤버 (팀장 아님)
+    const player4 = await ctx.login('player4'); // 팀 #4 고스트 일레븐 (페널티 제한 팀장)
+
+    // 1. 매치 #5(팀 #1 홈)에 본인 팀 #1로 셀프 대결 신청 -> 403 SELF_CHALLENGE_FORBIDDEN
+    const selfCh = await ctx.req('POST', '/api/matches/5/challenges', {
+      token: host1.accessToken,
+      body: { challengerTeamId: 1, message: '우리 팀에 직접 도전합니다!' },
+    });
+    assert.equal(selfCh.status, 403);
+    assert.equal(selfCh.data.error.code, 'SELF_CHALLENGE_FORBIDDEN');
+
+    // 2. 팀장이 아닌 멤버(player2)가 팀 #3으로 대결 신청 -> 403 FORBIDDEN
+    const nonCap = await ctx.req('POST', '/api/matches/5/challenges', {
+      token: player2.accessToken,
+      body: { challengerTeamId: 3, message: '팀원인데 대결 신청해봅니다!' },
+    });
+    assert.equal(nonCap.status, 403);
+
+    // 3. 노쇼 페널티 팀 #4(player4)가 대결 신청 -> 403 TEAM_PENALTY_RESTRICTED
+    const penTeam = await ctx.req('POST', '/api/matches/5/challenges', {
+      token: player4.accessToken,
+      body: { challengerTeamId: 4, message: '페널티 팀인데 도전합니다!' },
+    });
+    assert.equal(penTeam.status, 403);
+    assert.equal(penTeam.data.error.code, 'TEAM_PENALTY_RESTRICTED');
+
+    // 4. 팀 대결 매치 #5에 개인 용병 신청 시도 -> 409 INVALID_MATCH_TYPE
+    const wrongType = await ctx.req('POST', '/api/matches/5/participations', {
+      token: player2.accessToken,
+    });
+    assert.equal(wrongType.status, 409);
+    assert.equal(wrongType.data.error.code, 'INVALID_MATCH_TYPE');
+
+    // 5. 매치 #6(2026-12-22 20:00~22:00, 팀 #2 vs 팀 #3 확정)과 겹치는 시간에 팀 #1이 새 대결 매치 개설 후 팀 #3이 신청 -> 409 TEAM_TIME_CONFLICT!
+    const overlapBattle = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        matchType: 'TEAM_BATTLE',
+        homeTeamId: 1,
+        title: '겹치는 시간 팀 대결',
+        sport: 'FUTSAL',
+        location: '전북대 구장',
+        startTime: '2026-12-22T20:30',
+        endTime: '2026-12-22T22:30',
+        fee: 20000,
+        maxPlayers: 10,
+      },
+    });
+    assert.equal(overlapBattle.status, 201);
+
+    const p1 = await ctx.login('player1'); // 팀 #3 팀장
+    const timeConflict = await ctx.req('POST', `/api/matches/${overlapBattle.data.match.id}/challenges`, {
+      token: p1.accessToken,
+      body: { challengerTeamId: 3, message: '겹치는 시간대지만 신청해봅니다!' },
+    });
+    assert.equal(timeConflict.status, 409);
+    assert.equal(timeConflict.data.error.code, 'TEAM_TIME_CONFLICT');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T14: 팀 대결 수락(타 신청 자동 거절) → 스코어 반영 전적 갱신 & 원정 노쇼 페널티/해제', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1'); // 매치 #5 홈 팀 #1 팀장
+    const host2 = await ctx.login('host2'); // 매치 #6 홈 팀 #2 팀장
+    const admin1 = await ctx.login('admin1', 'Admin1234!');
+
+    // 1. 매치 #5에는 팀 #2(덕진 유나이티드), 팀 #3(캠퍼스 스트라이커즈) 2건의 PENDING 신청 존재
+    const m5Before = await ctx.req('GET', '/api/matches/5');
+    assert.equal(m5Before.data.challenges.length, 2);
+    const chTeam2 = m5Before.data.challenges.find((c) => c.challengerTeamId === 2);
+
+    // host1이 팀 #2 대결 수락 -> 팀 #2 ACCEPTED, 팀 #3 자동 REJECTED, 매치 CLOSED!
+    const accepted = await ctx.req('POST', `/api/challenges/${chTeam2.id}/accept`, {
+      token: host1.accessToken,
+    });
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.data.match.status, 'CLOSED');
+    assert.equal(accepted.data.match.awayTeamId, 2);
+    assert.equal(accepted.data.autoRejected.length, 1);
+    assert.equal(accepted.data.autoRejected[0].challengerTeamId, 3);
+    assert.equal(accepted.data.autoRejected[0].status, 'REJECTED');
+
+    // 감사 로그에 AUTO_REJECT_CHALLENGE의 causeLogId가 연결되어 있는지 검증
+    const m5After = await ctx.req('GET', '/api/matches/5');
+    const autoRejLog = m5After.data.logs.find((l) => l.action === 'AUTO_REJECT_CHALLENGE');
+    assert.ok(autoRejLog);
+    assert.ok(autoRejLog.causeLogId > 0);
+
+    // 2. 매치 #5 스코어 입력 완료 (홈 팀 #1 4 : 2 원정 팀 #2) -> 팀 #1 승리+1, 팀 #2 패배+1
+    const t1Before = (await ctx.req('GET', '/api/teams/1')).data.team;
+    const t2Before = (await ctx.req('GET', '/api/teams/2')).data.team;
+
+    const scored = await ctx.req('POST', '/api/matches/5/complete', {
+      token: host1.accessToken,
+      body: { scoreA: 4, scoreB: 2 },
+    });
+    assert.equal(scored.status, 200);
+    assert.equal(scored.data.match.status, 'COMPLETED');
+    assert.equal(scored.data.homeTeam.wins, t1Before.wins + 1);
+    assert.equal(scored.data.awayTeam.losses, t2Before.losses + 1);
+
+    // 3. 매치 #6(팀 #2 vs 팀 #3, CLOSED) 원정 노쇼 처리 -> 3:0 부전승 + 팀 #3 노쇼 카운트 1 증가
+    const noShowBattle = await ctx.req('POST', '/api/matches/6/complete', {
+      token: host2.accessToken,
+      body: { awayNoShow: true },
+    });
+    assert.equal(noShowBattle.status, 200);
+    assert.equal(noShowBattle.data.match.awayNoShow, true);
+    assert.equal(noShowBattle.data.match.scoreA, 3);
+    assert.equal(noShowBattle.data.match.scoreB, 0);
+    assert.equal(noShowBattle.data.awayTeam.noShowCount, 1);
+
+    // 4. 관리자(admin1)가 페널티 팀 #4 해제
+    const resetTeam = await ctx.req('POST', '/api/teams/4/reset-penalty', {
+      token: admin1.accessToken,
+      body: { reason: '팀장 사과 및 소명 확인 후 페널티 해제' },
+    });
+    assert.equal(resetTeam.status, 200);
+    assert.equal(resetTeam.data.team.noShowCount, 0);
+    assert.equal(resetTeam.data.team.penaltyActive, false);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T15: 팀 대결 수락 중 AUTO_REJECT_CHALLENGE 실패 주입 시 전체 롤백 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const m5Before = await ctx.req('GET', '/api/matches/5');
+    const chTeam2 = m5Before.data.challenges.find((c) => c.challengerTeamId === 2);
+    const logsBefore = m5Before.data.logs.length;
+
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_auto_reject_challenge
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action = 'AUTO_REJECT_CHALLENGE'
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during AUTO_REJECT_CHALLENGE');
+      END;
+    `);
+
+    const failed = await ctx.req('POST', `/api/challenges/${chTeam2.id}/accept`, {
+      token: host1.accessToken,
+    });
+    assert.equal(failed.status, 500);
+
+    // 전체 롤백 검증: 매치 여전히 RECRUITING, awayTeamId null, 두 신청 모두 여전히 PENDING, 로그 수 불변!
+    const m5After = await ctx.req('GET', '/api/matches/5');
+    assert.equal(m5After.data.match.status, 'RECRUITING');
+    assert.equal(m5After.data.match.awayTeamId, null);
+    assert.equal(m5After.data.challenges.filter((c) => c.status === 'PENDING').length, 2);
+    assert.equal(m5After.data.logs.length, logsBefore);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T16: 용병 이력서(FA 프로필) 등록·수정·일시중지 및 페널티 계정 공개 차단', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p1 = await ctx.login('player1');
+    const p4 = await ctx.login('player4'); // 노쇼 페널티 제한 상태
+
+    // 1. 페널티 계정 player4가 이력서 공개(OPEN) 등록 시도 -> 403 PENALTY_RESTRICTED
+    const blocked = await ctx.req('PUT', '/api/profiles/me', {
+      token: p4.accessToken,
+      body: {
+        sport: 'FUTSAL',
+        position: 'DF',
+        skillLevel: 'BEGINNER',
+        preferredFoot: 'RIGHT',
+        region: '전북대',
+        availableTime: '주말 오후',
+        bio: '페널티 상태이지만 이력서를 등록해보려고 합니다.',
+        status: 'OPEN',
+      },
+    });
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.data.error.code, 'PENALTY_RESTRICTED');
+
+    // 2. player1 이력서 수정 -> 목록 조회 필터링 확인
+    const updated = await ctx.req('PUT', '/api/profiles/me', {
+      token: p1.accessToken,
+      body: {
+        sport: 'SOCCER',
+        position: 'FW',
+        skillLevel: 'ADVANCED',
+        preferredFoot: 'BOTH',
+        region: '전주 월드컵경기장 인근',
+        availableTime: '토요일 오전 08:00~12:00',
+        bio: '양발 윙어 및 스트라이커 가능합니다. 풀타임 체력 자신 있습니다.',
+        status: 'OPEN',
+      },
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.data.profile.sport, 'SOCCER');
+    assert.equal(updated.data.profile.region, '전주 월드컵경기장 인근');
+
+    const filtered = await ctx.req('GET', '/api/profiles?sport=SOCCER&position=FW');
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.data.profiles.length, 1);
+    assert.equal(filtered.data.profiles[0].username, 'player1');
+
+    // 3. player1 이력서 일시중지(PAUSED) -> 공개 목록에서 숨김 확인
+    const paused = await ctx.req('PATCH', '/api/profiles/me/status', {
+      token: p1.accessToken,
+      body: { status: 'PAUSED' },
+    });
+    assert.equal(paused.status, 200);
+    assert.equal(paused.data.profile.status, 'PAUSED');
+
+    const afterPause = await ctx.req('GET', '/api/profiles?sport=SOCCER&position=FW');
+    assert.equal(afterPause.data.profiles.length, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T17: 스카우트 제안 발송(매치 초대·팀 영입), 권한·중복 차단 및 수락 시 자동 확정/합류', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host2 = await ctx.login('host2'); // 매치 #2, #3 호스트 & 팀 #2 팀장
+    const p1 = await ctx.login('player1');  // 프로필 #1, 시드 제안 #1(팀 #2 영입) 대기 중
+    const p3 = await ctx.login('player3');  // 프로필 #3
+
+    // 1. 본인 프로필 셀프 스카우트 차단 -> 403 SELF_SCOUT_FORBIDDEN
+    const selfOffer = await ctx.req('POST', '/api/profiles/1/offers', {
+      token: p1.accessToken,
+      body: { offerType: 'TEAM_INVITE', targetTeamId: 3, message: '내 프로필에 내가 제안 보내기' },
+    });
+    assert.equal(selfOffer.status, 403);
+    assert.equal(selfOffer.data.error.code, 'SELF_SCOUT_FORBIDDEN');
+
+    // 2. player1이 시드 스카우트 제안 #1 (덕진 유나이티드 팀 영입) 수락 -> 팀 #2 멤버 자동 합류!
+    const teamAccept = await ctx.req('POST', '/api/scout-offers/1/accept', { token: p1.accessToken });
+    assert.equal(teamAccept.status, 200);
+    assert.equal(teamAccept.data.offer.status, 'ACCEPTED');
+    assert.equal(teamAccept.data.team.id, 2);
+    const t2Detail = await ctx.req('GET', '/api/teams/2');
+    assert.ok(t2Detail.data.members.some((m) => m.userId === p1.user.id));
+
+    // 3. host2가 player3(프로필 #3)에게 모집 중 매치 #3(농구)으로 용병 초대 발송
+    const sentMatchOffer = await ctx.req('POST', '/api/profiles/3/offers', {
+      token: host2.accessToken,
+      body: {
+        offerType: 'MATCH_INVITE',
+        targetMatchId: 3,
+        message: '주말 오전 농구 매치에 꼭 모시고 싶습니다!',
+      },
+    });
+    assert.equal(sentMatchOffer.status, 201);
+    const offerId = sentMatchOffer.data.offer.id;
+
+    // 4. 동일 매치 중복 초대 차단 -> 409 DUPLICATE_OFFER
+    const dupOffer = await ctx.req('POST', '/api/profiles/3/offers', {
+      token: host2.accessToken,
+      body: { offerType: 'MATCH_INVITE', targetMatchId: 3, message: '한 번 더 초대합니다!' },
+    });
+    assert.equal(dupOffer.status, 409);
+    assert.equal(dupOffer.data.error.code, 'DUPLICATE_OFFER');
+
+    // 5. 타인(player1)이 player3의 초대 수락 시도 -> 403
+    const wrongAccept = await ctx.req('POST', `/api/scout-offers/${offerId}/accept`, { token: p1.accessToken });
+    assert.equal(wrongAccept.status, 403);
+
+    // 6. player3 본인이 매치 초대 수락 -> 매치 #3에 CONFIRMED 자동 확정 + confirmedCount 증가!
+    const m3Before = (await ctx.req('GET', '/api/matches/3')).data.match;
+    const accepted = await ctx.req('POST', `/api/scout-offers/${offerId}/accept`, { token: p3.accessToken });
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.data.offer.status, 'ACCEPTED');
+    assert.equal(accepted.data.participation.status, 'CONFIRMED');
+    assert.equal(accepted.data.match.confirmedCount, m3Before.confirmedCount + 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T18: 스카우트 매치 초대 수락 도중 오류 주입 시 제안·참가·정원 전체 롤백 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host2 = await ctx.login('host2');
+    const p3 = await ctx.login('player3');
+
+    const sent = await ctx.req('POST', '/api/profiles/3/offers', {
+      token: host2.accessToken,
+      body: { offerType: 'MATCH_INVITE', targetMatchId: 3, message: '롤백 테스트용 매치 초대입니다.' },
+    });
+    const offerId = sent.data.offer.id;
+    const m3Before = await ctx.req('GET', '/api/matches/3');
+
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_scout_join_log
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action = 'JOIN_CONFIRMED'
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during scout accept JOIN_CONFIRMED');
+      END;
+    `);
+
+    const failed = await ctx.req('POST', `/api/scout-offers/${offerId}/accept`, { token: p3.accessToken });
+    assert.equal(failed.status, 500);
+
+    // 롤백 검증: 스카우트 제안 여전히 PENDING, 매치 #3 참가자 수·인원 불변!
+    const received = await ctx.req('GET', '/api/scout-offers/received', { token: p3.accessToken });
+    assert.equal(received.data.offers.find((o) => o.id === offerId).status, 'PENDING');
+    const m3After = await ctx.req('GET', '/api/matches/3');
+    assert.equal(m3After.data.match.confirmedCount, m3Before.data.match.confirmedCount);
+    assert.equal(m3After.data.participations.length, m3Before.data.participations.length);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T19: 종목별 맞춤 포지션 검증 (농구 PG/C 허용·GK 거절, 풋살 PIVO 허용·PG 거절, 배드민턴 FRONT 허용)', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p1 = await ctx.login('player1');
+    const p2 = await ctx.login('player2');
+
+    // 1. 농구 매치 #3에 골키퍼(GK)로 참가 신청 -> 400 BAD_INPUT
+    const badBball = await ctx.req('POST', '/api/matches/3/participations', {
+      token: p1.accessToken,
+      body: { position: 'GK' },
+    });
+    assert.equal(badBball.status, 400);
+
+    // 2. 농구 매치 #3에 센터(C)로 참가 신청 -> 201 성공
+    const okBball = await ctx.req('POST', '/api/matches/3/participations', {
+      token: p1.accessToken,
+      body: { position: 'C' },
+    });
+    assert.equal(okBball.status, 201);
+    assert.equal(okBball.data.participation.position, 'C');
+
+    // 3. 풋살 이력서에 농구 포지션(PG) 저장 시도 -> 400 BAD_INPUT
+    const badFutsalProfile = await ctx.req('PUT', '/api/profiles/me', {
+      token: p2.accessToken,
+      body: {
+        sport: 'FUTSAL',
+        position: 'PG',
+        skillLevel: 'INTERMEDIATE',
+        preferredFoot: 'RIGHT',
+        region: '전북대',
+        availableTime: '평일 야간',
+        bio: '풋살에 농구 포지션을 넣는 잘못된 요청 테스트입니다.',
+      },
+    });
+    assert.equal(badFutsalProfile.status, 400);
+
+    // 4. 배드민턴 이력서에 전위(FRONT) 저장 -> 200 성공
+    const okBadmintonProfile = await ctx.req('PUT', '/api/profiles/me', {
+      token: p2.accessToken,
+      body: {
+        sport: 'BADMINTON',
+        position: 'FRONT',
+        skillLevel: 'INTERMEDIATE',
+        preferredFoot: 'RIGHT',
+        region: '덕진구',
+        availableTime: '주말 오전',
+        bio: '배드민턴 복식 전위 네트 플레이 자신 있습니다!',
+      },
+    });
+    assert.equal(okBadmintonProfile.status, 200);
+    assert.equal(okBadmintonProfile.data.profile.position, 'FRONT');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T20: 플랩 방식 친구와 같이 신청(최대 3인), 초대 코드 합류, 같은 팀 우선 배정 및 All-or-Nothing 거절', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p1 = await ctx.login('player1');
+    const p2 = await ctx.login('player2');
+    const p3 = await ctx.login('player3');
+    const p4 = await ctx.login('player4'); // 페널티 제한 상태
+
+    // 정원 6명 풋살 매치 개설
+    const mRes = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '친구 동반 테스트 풋살',
+        sport: 'FUTSAL',
+        location: '전북대 대운동장',
+        startTime: '2026-12-27T19:00',
+        endTime: '2026-12-27T21:00',
+        fee: 5000,
+        maxPlayers: 6,
+      },
+    });
+    const matchId = mRes.data.match.id;
+
+    // 1. 친구 중 페널티 계정(player4)이 포함되면 전원 거절 (403 PENALTY_RESTRICTED, player1도 저장 안 됨!)
+    const penGroup = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: p1.accessToken,
+      body: { position: 'PIVO', friendUsernames: ['player4'] },
+    });
+    assert.equal(penGroup.status, 403);
+    assert.equal(penGroup.data.error.code, 'PENALTY_RESTRICTED');
+    assert.equal((await ctx.req('GET', `/api/matches/${matchId}`)).data.match.confirmedCount, 0);
+
+    // 2. 본인 포함 4명 동반 신청 시도 -> 소셜 밸런스 보호 400 거절
+    const tooMany = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: p1.accessToken,
+      body: { position: 'PIVO', friendUsernames: ['player2', 'player3', 'host2'] },
+    });
+    assert.equal(tooMany.status, 400);
+
+    // 3. player1 + player2 친구 2인 동반 신청 -> 전원 CONFIRMED + 동일 partyCode 발급!
+    const groupJoin = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: p1.accessToken,
+      body: { position: 'PIVO', friendUsernames: ['player2'] },
+    });
+    assert.equal(groupJoin.status, 201);
+    assert.equal(groupJoin.data.participations.length, 2);
+    const partyCode = groupJoin.data.partyCode;
+    assert.match(partyCode, /^P-[A-Z0-9]{4}$/);
+    assert.equal(groupJoin.data.match.confirmedCount, 2);
+
+    // 4. player3이 초대 코드(partyCode)로 나중에 합류 (총 3인) -> 성공!
+    const codeJoin = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: p3.accessToken,
+      body: { position: 'GK', partyCode },
+    });
+    assert.equal(codeJoin.status, 201);
+    assert.equal(codeJoin.data.participation.partyCode, partyCode);
+
+    // 5. 4번째 친구(host2)가 같은 partyCode로 합류 시도 -> 409 PARTY_FULL!
+    const host2 = await ctx.login('host2');
+    const partyFull = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: host2.accessToken,
+      body: { position: 'ALA', partyCode },
+    });
+    assert.equal(partyFull.status, 409);
+    assert.equal(partyFull.data.error.code, 'PARTY_FULL');
+
+    // 6. host2는 혼자 신청(1인), 새 플레이어 2명 더 신청(총 6명) 후 호스트 팀 배정 -> 3인 친구 그룹 전원 같은 팀 배정 확인!
+    await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: host2.accessToken, body: { position: 'ALA' } });
+    const u5 = await ctx.req('POST', '/api/auth/register', { body: { username: 'solo_a', name: '솔로A', password: 'Password123!', role: 'PLAYER', position: 'FIXO' } });
+    const u6 = await ctx.req('POST', '/api/auth/register', { body: { username: 'solo_b', name: '솔로B', password: 'Password123!', role: 'PLAYER', position: 'GK' } });
+    await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: u5.data.accessToken, body: { position: 'FIXO' } });
+    await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: u6.data.accessToken, body: { position: 'GK' } });
+
+    const assigned = await ctx.req('POST', `/api/matches/${matchId}/assign-teams`, { token: host1.accessToken });
+    assert.equal(assigned.status, 200);
+    assert.equal(assigned.data.teamACount, 3);
+    assert.equal(assigned.data.teamBCount, 3);
+    assert.equal(assigned.data.keptParties, 1);
+
+    const partyMembers = assigned.data.participations.filter((p) => p.partyCode === partyCode);
+    assert.equal(partyMembers.length, 3);
+    assert.equal(new Set(partyMembers.map((p) => p.team)).size, 1, '동반 친구 3명은 전원 같은 팀이어야 합니다.');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T21: 친구 동반 신청 도중 오류 주입 시 전원 롤백(All-or-Nothing) 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p1 = await ctx.login('player1');
+    const m3Before = await ctx.req('GET', '/api/matches/3');
+
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_group_join_audit
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action = 'JOIN_CONFIRMED'
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during group join audit');
+      END;
+    `);
+
+    const failed = await ctx.req('POST', '/api/matches/3/participations', {
+      token: p1.accessToken,
+      body: { position: 'PG', friendUsernames: ['player3'] },
+    });
+    assert.equal(failed.status, 500);
+
+    // 롤백 검증: player1과 player3 둘 다 저장되지 않고 매치 #3 인원 불변!
+    const m3After = await ctx.req('GET', '/api/matches/3');
+    assert.equal(m3After.data.match.confirmedCount, m3Before.data.match.confirmedCount);
+    assert.equal(m3After.data.participations.length, m3Before.data.participations.length);
+  } finally {
+    await ctx.close();
+  }
+});
