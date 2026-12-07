@@ -258,7 +258,7 @@ function renderHeaderAndNav() {
   const statMyStatus = document.getElementById('statMyStatus');
 
   if (!state.user) {
-    authArea.innerHTML = `<button class="btn btn-dark" id="openAuthBtn">로그인</button>`;
+    authArea.innerHTML = `<button class="btn btn-login-nav" id="openAuthBtn">로그인 ↗</button>`;
     document.getElementById('openAuthBtn').addEventListener('click', openAuthModal);
     tabMine.classList.add('hidden');
     tabCreate.classList.add('hidden');
@@ -398,16 +398,16 @@ function renderSidebarRankings(teams) {
   wrap.innerHTML = top
     .map(
       (t, i) => `
-      <div class="side-rank-row">
+      <div class="side-rank-row ${i === 0 ? 'is-first' : ''}">
         <div class="side-rank-left">
-          <div class="rank-num ${i === 0 ? 'rank-1' : ''}" style="width:24px;height:24px;font-size:0.76rem;">${i + 1}</div>
+          <div class="side-rank-num ${i === 0 ? 'is-first' : ''}">${String(i + 1).padStart(2, '0')}</div>
           <div class="crest crest-xs" style="--team-color:${escapeHtml(t.color)}">${escapeHtml(teamInitials(t.name))}</div>
-          <div style="min-width:0;">
+          <div class="side-team-meta">
             <div class="side-team-name">${escapeHtml(t.name)}</div>
-            <div class="muted num" style="font-size:0.72rem;">${t.wins}승 ${t.draws}무 ${t.losses}패</div>
+            <div class="side-team-rec num">${t.wins}승 ${t.draws}무 ${t.losses}패</div>
           </div>
         </div>
-        <div class="side-pts">${t.points}P</div>
+        <div class="side-pts ${i === 0 ? 'is-first' : ''}">${t.points}P</div>
       </div>
     `
     )
@@ -446,8 +446,8 @@ function renderHeroSpotlight(allMatches) {
     box.innerHTML = `
       <div class="spotlight-card" data-spot-id="${featured.id}">
         <div class="spotlight-head">
-          <span class="spotlight-kicker">Featured Team Battle</span>
-          <span class="tag tag-${featured.status}">${MATCH_STATUS_LABELS[featured.status]}</span>
+          <span class="spotlight-kicker">FEATURED TEAM BATTLE</span>
+          <span class="tag tag-${featured.status}">${featured.status === 'RECRUITING' ? '● ' : ''}${MATCH_STATUS_LABELS[featured.status]}</span>
         </div>
         <div class="spotlight-vs">
           <div class="spot-side">
@@ -455,12 +455,15 @@ function renderHeroSpotlight(allMatches) {
             <div class="spot-name">${escapeHtml(featured.homeTeamName)}</div>
             <div class="spot-record num">${featured.homeTeamRecord.wins}승 ${featured.homeTeamRecord.draws}무 ${featured.homeTeamRecord.losses}패</div>
           </div>
-          <div class="vs-mark vs-mark-dark">VS</div>
+          <div class="vs-mark-display">VS</div>
           ${awayBlock}
         </div>
         <div class="spotlight-foot">
-          <span class="num">${formatDateTime(featured.startTime)} · ${escapeHtml(featured.location)}</span>
-          <span class="spot-link">자세히 ${ICONS.arrowRight}</span>
+          <div class="spot-foot-meta">
+            <div class="spot-foot-time num">${formatDateTime(featured.startTime)}</div>
+            <div class="spot-foot-loc">${escapeHtml(featured.location)}</div>
+          </div>
+          <span class="spot-link">자세히 ↗</span>
         </div>
       </div>
     `;
@@ -507,6 +510,9 @@ async function loadMatches() {
 
 function renderMatches(matches) {
   const grid = document.getElementById('matchesGrid');
+  const countLabel = document.getElementById('matchesCountLabel');
+  if (countLabel) countLabel.textContent = `${matches.length}개의 매치`;
+
   if (matches.length === 0) {
     grid.innerHTML = `<div class="empty-state">조건에 맞는 매치가 없습니다. 날짜나 필터를 변경해보세요.</div>`;
     return;
@@ -519,7 +525,7 @@ function renderMatches(matches) {
         const centerHtml =
           m.status === 'COMPLETED' && m.scoreA !== null
             ? `<div class="score-badge">${m.scoreA} : ${m.scoreB}</div>`
-            : `<div class="vs-mark vs-mark-dark">VS</div>`;
+            : `<div class="vs-mark-display vs-card">VS</div>`;
 
         const awayHtml = m.awayTeamId
           ? `
@@ -533,17 +539,17 @@ function renderMatches(matches) {
             <div class="cvs-side">
               <div class="crest crest-sm crest-open">?</div>
               <div class="cvs-name">도전자 모집 중</div>
-              <div class="cvs-sub" style="color:#fde68a;font-weight:700;">신청 ${m.pendingChallengeCount}팀</div>
+              <div class="cvs-sub cvs-sub-amber">신청 ${m.pendingChallengeCount}팀</div>
             </div>
           `;
 
         return `
-          <article class="match-card" data-match-id="${m.id}">
+          <article class="match-card match-card-battle" data-match-id="${m.id}">
             <div class="card-cover card-cover-battle">
               <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
               <div class="card-cover-scrim"></div>
               <div class="cover-top">
-                <span class="cover-pill cover-pill-battle">${ICONS.shield} 팀 대결 · ${SPORT_LABELS[m.sport] || m.sport}</span>
+                <span class="cover-pill">팀 대결 · ${SPORT_LABELS[m.sport] || m.sport}</span>
                 <span class="tag tag-${m.status}">${MATCH_STATUS_LABELS[m.status]}</span>
               </div>
               <div class="cover-vs-overlay">
@@ -559,11 +565,12 @@ function renderMatches(matches) {
             <div class="card-body">
               <h3>${escapeHtml(m.title)}</h3>
               <div class="meta-stack">
-                <div class="meta-split">
-                  <span class="meta-row">${ICONS.clock}<span class="num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span></span>
-                  <strong class="num">팀당 ${formatWon(m.fee)}</strong>
-                </div>
-                <div class="meta-row">${ICONS.pin}<span>${escapeHtml(m.location)}</span></div>
+                <div class="meta-row"><span class="num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span></div>
+                <div class="meta-row"><span>${escapeHtml(m.location)}</span></div>
+              </div>
+              <div class="battle-card-foot">
+                <strong class="card-price-main num">팀당 ${formatWon(m.fee)}</strong>
+                <span class="card-cta-link">매치 보기 ↗</span>
               </div>
             </div>
           </article>
@@ -572,30 +579,38 @@ function renderMatches(matches) {
 
       const pct = Math.min(100, Math.round((m.confirmedCount / m.maxPlayers) * 100));
       const fillClass = m.confirmedCount >= m.maxPlayers ? 'full' : '';
+      const capRightClass = m.waitlistCount > 0 ? 'cap-amber' : 'cap-mint';
+      const capRightText =
+        m.waitlistCount > 0
+          ? `대기열 ${m.waitlistCount}명`
+          : m.status === 'RECRUITING'
+            ? `${m.maxPlayers - m.confirmedCount}자리 남음`
+            : MATCH_STATUS_LABELS[m.status];
+
       return `
         <article class="match-card" data-match-id="${m.id}">
           <div class="card-cover">
             <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
             <div class="card-cover-scrim"></div>
             <div class="cover-top">
-              <span class="cover-pill">${ICONS.users} 용병 · ${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel}</span>
+              <span class="cover-pill">용병 · ${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel}</span>
               <span class="tag tag-${m.status}">${MATCH_STATUS_LABELS[m.status]}</span>
             </div>
             <div class="cover-bottom-bar">
-              <span class="cover-time">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span>
-              <span class="cover-price">${formatWon(m.fee)}</span>
+              <span class="cover-time num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span>
             </div>
           </div>
           <div class="card-body">
             <h3>${escapeHtml(m.title)}</h3>
             <div class="meta-stack">
-              <div class="meta-row">${ICONS.pin}<span>${escapeHtml(m.location)}</span></div>
-              <div class="meta-row">${ICONS.user}<span>${escapeHtml(m.hostName)}${m.scoreA !== null ? ` · 최종 ${m.scoreA}:${m.scoreB}` : ''}</span></div>
+              <div class="meta-row"><span>${escapeHtml(m.location)}</span></div>
+              <div class="meta-row meta-host"><span>${escapeHtml(m.hostName)}${m.scoreA !== null ? ` · 최종 ${m.scoreA}:${m.scoreB}` : ''}</span></div>
             </div>
+            <div class="card-price-main num">${formatWon(m.fee)}</div>
             <div class="capacity-block">
               <div class="capacity-head">
                 <span class="num">확정 <strong>${m.confirmedCount}</strong> / ${m.maxPlayers}명</span>
-                <span>${m.waitlistCount > 0 ? `대기열 ${m.waitlistCount}명` : m.status === 'RECRUITING' ? `${m.maxPlayers - m.confirmedCount}자리 남음` : MATCH_STATUS_LABELS[m.status]}</span>
+                <span class="${capRightClass}">${capRightText}</span>
               </div>
               <div class="capacity-track">
                 <div class="capacity-fill ${fillClass}" style="width: ${pct}%"></div>
