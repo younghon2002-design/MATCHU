@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MatchU — 경기와 인연을 맺지유 · 용병 매칭 & 팀 대결</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="brandHome" role="button" tabindex="0">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none">
+            <rect width="48" height="48" rx="13" fill="#0F172A"/>
+            <rect x="1.5" y="1.5" width="45" height="45" rx="11.5" stroke="#10B981" stroke-opacity="0.32" stroke-width="1.5"/>
+            <path d="M12 31V15.5C12 13.8 14 12.9 15.2 14.1L24 22.8L32.8 14.1C34 12.9 36 13.8 36 15.5V31" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M16.5 26.5V29.5C16.5 33.6421 19.8579 37 24 37C28.1421 37 31.5 33.6421 31.5 29.5V26.5" stroke="#10B981" stroke-width="4.2" stroke-linecap="round"/>
+            <circle cx="24" cy="28.5" r="2.6" fill="#34D399"/>
+          </svg>
+        </span>
+        <span class="brand-name">Match<span class="brand-u">U</span></span>
+      </div>
+
+      <nav class="nav-links" aria-label="주요 메뉴">
+        <button class="nav-item active" data-view="matches">매치</button>
+        <button class="nav-item" data-view="teams">팀 &amp; 랭킹</button>
+        <button class="nav-item" id="tabScout" data-view="scout">
+          <span>용병 스카우트</span>
+          <span id="navOfferBadge" class="nav-badge hidden">0</span>
+        </button>
+        <button class="nav-item hidden" id="tabMine" data-view="mine">내 일정</button>
+        <button class="nav-item hidden" id="tabCreate" data-view="create">매치 개설</button>
+        <button class="nav-item hidden" id="tabAdmin" data-view="admin">관리자</button>
+        <a class="nav-item nav-external" href="/api-docs" target="_blank" rel="noopener">
+          <span>API</span>
+          <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
+        </a>
+      </nav>
+
+      <div class="auth-area" id="authArea">
+        <button class="btn btn-dark" id="openAuthBtn">로그인</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+    <!-- CINEMATIC STADIUM HERO (Nike Football × Premier League) -->
+    <section class="hero-stadium" id="heroBanner">
+      <div class="hero-scrim" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow-dark">
+            <span class="status-dot dot-green"></span>
+            <span>2026 CAMPUS FUTSAL &amp; SPORTS LEAGUE</span>
+          </div>
+          <h1>빈자리 없는 용병 매칭,<br/>팀 대결까지 한 곳에서.</h1>
+          <p class="hero-desc">
+            시간 중복은 서버가 차단하고, 취소 자리는 대기열 1순위에게 자동 승급됩니다.
+            우리 팀으로 출사표를 보내 대결을 성사시키고 공식 전적과 랭킹을 쌓아보세요.
+          </p>
+          <div class="hero-actions">
+            <button class="btn btn-green btn-lg" id="heroBattleBtn">팀 대결 둘러보기</button>
+            <button class="btn btn-hero-ghost btn-lg" id="heroTeamsBtn">팀 랭킹 · 크루 창단</button>
+          </div>
+          <div class="hero-metrics">
+            <div class="metric">
+              <span class="metric-num num" id="statMercenary">-</span>
+              <span class="metric-label">모집 중 용병</span>
+            </div>
+            <div class="metric-sep"></div>
+            <div class="metric">
+              <span class="metric-num num" id="statBattle">-</span>
+              <span class="metric-label">진행 중 팀 대결</span>
+            </div>
+            <div class="metric-sep"></div>
+            <div class="metric">
+              <span class="metric-num num" id="statTeams">-</span>
+              <span class="metric-label">등록 크루</span>
+            </div>
+            <div class="metric-sep"></div>
+            <div class="metric">
+              <span class="metric-num metric-text" id="statMyStatus">비로그인</span>
+              <span class="metric-label">내 상태</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-feature" id="heroSpotlight">
+          <!-- Featured Matchup Glass Card -->
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN CONTENT CONTAINER -->
+    <div class="container main-content">
+      <!-- VIEW: MATCHES HUB -->
+      <section id="view-matches" class="view">
+        <!-- Plab Football-style Interactive Date Rail -->
+        <div class="date-rail" id="dateRail" aria-label="날짜별 매치 필터"></div>
+
+        <!-- Airbnb-inspired Unified Search & Filter Bar -->
+        <div class="search-bar-shell">
+          <div class="mode-pills" id="modeSegment" role="tablist">
+            <button class="mode-pill active" data-match-type="">전체</button>
+            <button class="mode-pill" data-match-type="MERCENARY">용병 모집</button>
+            <button class="mode-pill" data-match-type="TEAM_BATTLE">팀 대결</button>
+          </div>
+
+          <div class="search-divider"></div>
+
+          <div class="search-field-wrap">
+            <svg class="ic ic-sm muted-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="searchInput" class="search-bare" type="search" placeholder="구장, 팀 이름, 매치 제목 검색" />
+          </div>
+
+          <div class="search-divider"></div>
+
+          <select id="statusFilter" class="select-bare" aria-label="매치 상태 필터">
+            <option value="">모든 상태</option>
+            <option value="RECRUITING">모집 중</option>
+            <option value="FULL">정원 마감</option>
+            <option value="CLOSED">매치 확정</option>
+            <option value="COMPLETED">경기 완료</option>
+            <option value="CANCELLED">취소됨</option>
+          </select>
+
+          <button id="refreshMatchesBtn" class="btn-circle" title="목록 새로고침" aria-label="새로고침">
+            <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+        </div>
+
+        <!-- Category Rail -->
+        <div class="category-rail" id="sportChips">
+          <button class="cat-tab active" data-sport="">전체 종목</button>
+          <button class="cat-tab" data-sport="FUTSAL">풋살</button>
+          <button class="cat-tab" data-sport="SOCCER">축구</button>
+          <button class="cat-tab" data-sport="BASKETBALL">농구</button>
+          <button class="cat-tab" data-sport="BADMINTON">배드민턴</button>
+        </div>
+
+        <!-- Rich 2-Column Editorial Hub (Photo Match Grid + Live Sidebar) -->
+        <div class="hub-layout">
+          <div class="hub-main">
+            <div id="matchesGrid" class="matches-grid"></div>
+          </div>
+
+          <aside class="hub-sidebar">
+            <!-- Mini Live Standings -->
+            <div class="side-card">
+              <div class="side-head">
+                <h3>캠퍼스 팀 랭킹</h3>
+                <button class="link-btn" id="sideMoreTeamsBtn">전체 보기</button>
+              </div>
+              <div id="sideRankings" class="side-rankings"></div>
+            </div>
+
+            <!-- MatchUp No-Show Guard Summary -->
+            <div class="side-card">
+              <div class="side-head">
+                <h3>노쇼 가드 · 운영 규칙</h3>
+                <span class="tag tag-green">자동 보호</span>
+              </div>
+              <div class="rule-list">
+                <div class="rule-item">
+                  <div class="rule-icon">
+                    <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                  </div>
+                  <div>
+                    <strong>시간 중복 원천 차단</strong>
+                    <div class="muted">같은 시간대 매치·팀 대결 이중 신청 불가</div>
+                  </div>
+                </div>
+                <div class="rule-item">
+                  <div class="rule-icon">
+                    <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+                  </div>
+                  <div>
+                    <strong>대기열 1순위 자동 승급</strong>
+                    <div class="muted">확정자 취소 시 FIFO 순번 즉시 자동 확정</div>
+                  </div>
+                </div>
+                <div class="rule-item">
+                  <div class="rule-icon rule-icon-rose">
+                    <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+                  </div>
+                  <div>
+                    <strong>노쇼 2회 누적 자동 제한</strong>
+                    <div class="muted">개인·팀 모두 무단 불참 2회 시 신청 차단</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Crew Challenge Promo Banner -->
+            <div class="promo-card">
+              <div class="promo-scrim"></div>
+              <div class="promo-content">
+                <span class="promo-kicker">TEAM CHALLENGE</span>
+                <h4>우리 크루로 팀 대결에 도전하세요</h4>
+                <p>팀을 창단하면 홈 매치를 개설하거나 다른 팀에게 출사표를 보낼 수 있습니다.</p>
+                <button class="btn btn-green btn-sm" id="sideCreateTeamBtn">크루 창단하기</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW: TEAMS & LEADERBOARD -->
+      <section id="view-teams" class="view hidden">
+        <div class="teams-banner">
+          <div class="teams-banner-scrim"></div>
+          <div class="teams-banner-body">
+            <div>
+              <span class="promo-kicker">CAMPUS LEAGUE STANDINGS</span>
+              <h2>팀 랭킹 &amp; 크루 라운지</h2>
+              <p>팀 대결 스코어에 따라 승점(승 3 · 무 1 · 패 0)과 승률이 실시간으로 반영됩니다.</p>
+            </div>
+            <button id="refreshTeamsBtn" class="btn btn-hero-ghost btn-sm">새로고침</button>
+          </div>
+        </div>
+
+        <div class="split-layout">
+          <div class="surface-card">
+            <div class="surface-head">
+              <h3>캠퍼스 리그 순위</h3>
+              <span class="tag tag-neutral">승점 순</span>
+            </div>
+            <div id="teamsLeaderboard" class="leaderboard-list"></div>
+          </div>
+
+          <div class="surface-card sticky-panel">
+            <div class="surface-head">
+              <h3>새 팀 창단</h3>
+              <span class="tag tag-green">생성자 = 팀장</span>
+            </div>
+            <p class="subtext" style="margin: 0 0 16px;">팀을 만들면 팀장 권한으로 팀 대결을 개설하거나 다른 팀에 대결을 신청할 수 있습니다.</p>
+            <form id="createTeamForm" class="stack">
+              <label class="field">
+                <span>팀 이름</span>
+                <input name="name" class="input" required minlength="2" maxlength="30" placeholder="예: 전주 번개 FC" />
+              </label>
+              <div class="two-col">
+                <label class="field">
+                  <span>주 종목</span>
+                  <select name="sport" class="input">
+                    <option value="FUTSAL">풋살</option>
+                    <option value="SOCCER">축구</option>
+                    <option value="BASKETBALL">농구</option>
+                    <option value="BADMINTON">배드민턴</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>실력 티어</span>
+                  <select name="skillLevel" class="input">
+                    <option value="BEGINNER">입문</option>
+                    <option value="INTERMEDIATE" selected>초중급</option>
+                    <option value="ADVANCED">상급</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field">
+                <span>팀 엠블럼 컬러</span>
+                <div class="color-swatches" id="teamColorSwatches">
+                  <button type="button" class="swatch active" data-color="#0f9d58" style="--sw:#0f9d58" aria-label="포레스트 그린"></button>
+                  <button type="button" class="swatch" data-color="#e11d48" style="--sw:#e11d48" aria-label="크림슨"></button>
+                  <button type="button" class="swatch" data-color="#2563eb" style="--sw:#2563eb" aria-label="로열 블루"></button>
+                  <button type="button" class="swatch" data-color="#d97706" style="--sw:#d97706" aria-label="앰버"></button>
+                  <button type="button" class="swatch" data-color="#7c3aed" style="--sw:#7c3aed" aria-label="바이올렛"></button>
+                  <button type="button" class="swatch" data-color="#111318" style="--sw:#111318" aria-label="옵시디언"></button>
+                </div>
+                <input type="hidden" name="color" id="teamColorInput" value="#0f9d58" />
+              </div>
+              <label class="field">
+                <span>팀 소개</span>
+                <textarea name="description" class="input textarea" rows="3" maxlength="300" placeholder="주로 활동하는 요일, 구장, 경기 스타일을 소개해주세요."></textarea>
+              </label>
+              <div id="createTeamError" class="alert-error hidden"></div>
+              <button type="submit" class="btn btn-dark btn-full">팀 창단하기</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: FA MERCENARY SCOUT (용병 이력서 & 스카우트) -->
+      <section id="view-scout" class="view hidden">
+        <div class="scout-banner">
+          <div class="teams-banner-scrim"></div>
+          <div class="teams-banner-body">
+            <div>
+              <span class="promo-kicker">FA MERCENARY SCOUTING MARKET</span>
+              <h2>용병 스카우트 &amp; 선수 이력서</h2>
+              <p>원하는 종목·지역·가능 시간대를 이력서처럼 등록하면, 호스트와 팀장이 직접 매치 초대 또는 팀 영입 제안을 보냅니다.</p>
+            </div>
+            <button id="refreshScoutBtn" class="btn btn-hero-ghost btn-sm">새로고침</button>
+          </div>
+        </div>
+
+        <div class="search-bar-shell">
+          <select id="scoutSportFilter" class="select-bare" aria-label="스카우트 종목 필터" style="padding-left:14px;">
+            <option value="">전체 종목</option>
+            <option value="FUTSAL">풋살</option>
+            <option value="SOCCER">축구</option>
+            <option value="BASKETBALL">농구</option>
+            <option value="BADMINTON">배드민턴</option>
+          </select>
+          <div class="search-divider"></div>
+          <div class="mode-pills" id="scoutPositionFilter"></div>
+          <div class="search-divider"></div>
+          <div class="search-field-wrap">
+            <svg class="ic ic-sm muted-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="scoutSearchInput" class="search-bare" type="search" placeholder="활동 지역, 가능 시간대, 선수 이름 검색" />
+          </div>
+        </div>
+
+        <div class="split-layout">
+          <div id="scoutProfilesGrid" class="scout-grid"></div>
+
+          <div class="stack sticky-panel">
+            <!-- My Mercenary Resume Form -->
+            <div class="surface-card">
+              <div class="surface-head">
+                <h3>내 용병 이력서</h3>
+                <span id="myProfileStatusTag" class="tag tag-neutral">미등록</span>
+              </div>
+              <p class="subtext" style="margin:0 0 14px;">희망 종목·지역·가능 시간대를 올려두면 매치 호스트와 팀장에게 직접 스카우트 제안을 받을 수 있습니다.</p>
+              <form id="profileForm" class="stack">
+                <div class="two-col">
+                  <label class="field">
+                    <span>희망 종목</span>
+                    <select name="sport" class="input">
+                      <option value="FUTSAL">풋살</option>
+                      <option value="SOCCER">축구</option>
+                      <option value="BASKETBALL">농구</option>
+                      <option value="BADMINTON">배드민턴</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>주 포지션</span>
+                    <select name="position" id="profilePositionSelect" class="input"></select>
+                  </label>
+                </div>
+                <div class="two-col">
+                  <label class="field">
+                    <span>실력 티어</span>
+                    <select name="skillLevel" class="input">
+                      <option value="BEGINNER">입문</option>
+                      <option value="INTERMEDIATE" selected>초중급</option>
+                      <option value="ADVANCED">상급</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span id="profileFootLabel">주발</span>
+                    <select name="preferredFoot" id="profileFootSelect" class="input">
+                      <option value="RIGHT">오른발</option>
+                      <option value="LEFT">왼발</option>
+                      <option value="BOTH">양발</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field">
+                  <span>희망 활동 지역 *</span>
+                  <input name="region" class="input" required minlength="2" maxlength="60" placeholder="예: 전북대 · 덕진구 / 전주 혁신도시" />
+                </label>
+                <label class="field">
+                  <span>가능 요일 · 시간대 *</span>
+                  <input name="availableTime" class="input" required minlength="2" maxlength="80" placeholder="예: 평일 야간 19:00~22:00 / 주말 오전" />
+                </label>
+                <label class="field">
+                  <span>자기소개 · 경력 어필 (10~300자) *</span>
+                  <textarea name="bio" class="input textarea" rows="3" required minlength="10" maxlength="300" placeholder="플레이 스타일, 구력, 매너 약속 등을 자유롭게 작성해주세요."></textarea>
+                </label>
+                <div id="profileError" class="alert-error hidden"></div>
+                <div class="action-row">
+                  <button type="submit" class="btn btn-dark" style="flex:1;">이력서 저장 · 공개</button>
+                  <button type="button" id="toggleProfileStatusBtn" class="btn btn-outline hidden">일시중지</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Received & Sent Scout Offers Inbox -->
+            <div class="surface-card" id="scoutOffersCard">
+              <div class="surface-head">
+                <h3>스카우트 제안함</h3>
+                <div class="mode-pills" id="offerBoxTabs">
+                  <button class="mode-pill active" data-offer-tab="received">받은 제안</button>
+                  <button class="mode-pill" data-offer-tab="sent">보낸 제안</button>
+                </div>
+              </div>
+              <div id="scoutOffersList" class="stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: MY SCHEDULE -->
+      <section id="view-mine" class="view hidden">
+        <div class="section-head">
+          <div>
+            <h2>내 참가 일정 &amp; 소속 크루</h2>
+            <p class="subtext">신청한 매치의 확정·대기 상태, 배정된 팀, 출석·노쇼 이력을 확인합니다.</p>
+          </div>
+          <button id="refreshMineBtn" class="btn btn-outline btn-sm">새로고침</button>
+        </div>
+        <div id="myTeamsRow" class="my-teams-row"></div>
+        <div id="mineList" class="mine-list"></div>
+      </section>
+
+      <!-- VIEW: CREATE MATCH -->
+      <section id="view-create" class="view hidden">
+        <div class="surface-card form-shell">
+          <div class="surface-head">
+            <h2>새 매치 개설</h2>
+            <span class="tag tag-neutral">용병 / 팀 대결</span>
+          </div>
+          <p class="subtext" style="margin: 0 0 18px;">용병 매치는 호스트(HOST), 팀 대결 매치는 홈 팀장(CAPTAIN) 권한으로 개설할 수 있습니다.</p>
+
+          <div class="type-selector" id="createTypePicker">
+            <button type="button" class="type-card active" data-create-type="MERCENARY">
+              <div class="type-title">용병 모집 매치</div>
+              <div class="subtext">개인 참가 · 대기열 자동 승급 · A/B 팀 배정</div>
+            </button>
+            <button type="button" class="type-card" data-create-type="TEAM_BATTLE">
+              <div class="type-title">팀 대결 챌린지</div>
+              <div class="subtext">우리 팀 홈 개설 · 상대 팀 출사표 수락 · 전적 반영</div>
+            </button>
+          </div>
+
+          <form id="createMatchForm" class="form-grid">
+            <input type="hidden" name="matchType" id="createMatchTypeInput" value="MERCENARY" />
+
+            <label class="field span-2 hidden" id="homeTeamField">
+              <span>홈 팀 선택 (내가 팀장인 팀)</span>
+              <select name="homeTeamId" id="homeTeamSelect" class="input"></select>
+            </label>
+
+            <label class="field span-2">
+              <span>매치 제목</span>
+              <input name="title" class="input" required minlength="2" maxlength="80" placeholder="예: 금요일 야간 전북대 5vs5 풋살" />
+            </label>
+            <label class="field">
+              <span>종목</span>
+              <select name="sport" class="input" required>
+                <option value="FUTSAL">풋살</option>
+                <option value="SOCCER">축구</option>
+                <option value="BASKETBALL">농구</option>
+                <option value="BADMINTON">배드민턴</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>권장 실력</span>
+              <select name="skillLevel" class="input">
+                <option value="ANY">실력 무관</option>
+                <option value="BEGINNER">입문</option>
+                <option value="INTERMEDIATE" selected>초중급</option>
+                <option value="ADVANCED">상급</option>
+              </select>
+            </label>
+            <label class="field span-2">
+              <span>경기 장소</span>
+              <input name="location" class="input" required minlength="2" maxlength="100" placeholder="예: 전북대 대운동장 인조잔디 B구장" />
+            </label>
+            <label class="field">
+              <span>시작 시각</span>
+              <input name="startTime" type="datetime-local" class="input" value="2026-12-24T19:00" required />
+            </label>
+            <label class="field">
+              <span>종료 시각</span>
+              <input name="endTime" type="datetime-local" class="input" value="2026-12-24T21:00" required />
+            </label>
+            <label class="field">
+              <span id="maxPlayersLabel">모집 정원 (2~30명)</span>
+              <input name="maxPlayers" type="number" class="input" min="2" max="30" value="10" required />
+            </label>
+            <label class="field">
+              <span id="feeLabel">참가비 (원)</span>
+              <input name="fee" type="number" class="input" min="0" max="100000" step="500" value="5000" required />
+            </label>
+            <label class="field span-2">
+              <span>매치 안내</span>
+              <textarea name="description" class="input textarea" rows="3" maxlength="500" placeholder="준비물, 유니폼 색상, 구장비 안내 등을 적어주세요."></textarea>
+            </label>
+            <div id="createMatchError" class="alert-error span-2 hidden"></div>
+            <div class="span-2">
+              <button type="submit" class="btn btn-dark btn-lg">매치 등록하기</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- VIEW: ADMIN -->
+      <section id="view-admin" class="view hidden">
+        <div class="section-head">
+          <div>
+            <h2>관리자 패널</h2>
+            <p class="subtext">개인 및 팀의 노쇼 페널티를 해제하고 전체 트랜잭션 감사 로그를 점검합니다.</p>
+          </div>
+          <button id="refreshAdminBtn" class="btn btn-outline btn-sm">새로고침</button>
+        </div>
+
+        <div class="split-layout">
+          <div class="stack">
+            <div class="surface-card">
+              <div class="surface-head"><h3>개인 사용자 및 노쇼 현황</h3></div>
+              <div id="adminUsersTable" class="table-wrap"></div>
+            </div>
+            <div class="surface-card">
+              <div class="surface-head"><h3>팀 노쇼 및 페널티 현황</h3></div>
+              <div id="adminTeamsTable" class="table-wrap"></div>
+            </div>
+          </div>
+          <div class="surface-card">
+            <div class="surface-head"><h3>시스템 감사 로그</h3></div>
+            <div id="adminLogsList" class="audit-list audit-tall"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- MODAL: AUTH -->
+  <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-sheet modal-sm">
+      <div class="modal-head">
+        <div>
+          <span class="tag tag-neutral">MatchU Account</span>
+          <h3 id="authModalTitle">로그인</h3>
+        </div>
+        <button class="btn-close" id="closeAuthModal" aria-label="닫기">
+          <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="segmented">
+        <button class="seg-item active" data-auth-tab="login">로그인</button>
+        <button class="seg-item" data-auth-tab="register">회원가입</button>
+      </div>
+
+      <form id="loginForm" class="stack">
+        <label class="field">
+          <span>아이디</span>
+          <input name="username" class="input" required placeholder="아이디 입력" />
+        </label>
+        <label class="field">
+          <span>비밀번호</span>
+          <input name="password" type="password" class="input" required placeholder="비밀번호 입력" />
+        </label>
+        <div id="loginError" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-dark btn-full btn-lg">로그인</button>
+
+        <div class="demo-box">
+          <div class="demo-caption">테스트 계정 빠른 입력</div>
+          <div class="demo-grid">
+            <button type="button" class="demo-chip" data-user="host1" data-pass="MatchUp123!"><strong>host1</strong><span>불꽃FC 팀장</span></button>
+            <button type="button" class="demo-chip" data-user="host2" data-pass="MatchUp123!"><strong>host2</strong><span>덕진UTD 팀장</span></button>
+            <button type="button" class="demo-chip" data-user="player1" data-pass="MatchUp123!"><strong>player1</strong><span>스트라이커즈 팀장</span></button>
+            <button type="button" class="demo-chip" data-user="player2" data-pass="MatchUp123!"><strong>player2</strong><span>일반 플레이어</span></button>
+            <button type="button" class="demo-chip" data-user="player3" data-pass="MatchUp123!"><strong>player3</strong><span>노쇼 1회</span></button>
+            <button type="button" class="demo-chip demo-warn" data-user="player4" data-pass="MatchUp123!"><strong>player4</strong><span>페널티 제한</span></button>
+            <button type="button" class="demo-chip demo-full" data-user="admin1" data-pass="Admin1234!"><strong>admin1</strong><span>운영 관리자 (개인·팀 페널티 해제)</span></button>
+          </div>
+        </div>
+      </form>
+
+      <form id="registerForm" class="stack hidden">
+        <label class="field">
+          <span>아이디 (영문·숫자·밑줄 3~24자)</span>
+          <input name="username" class="input" required pattern="[a-zA-Z0-9_]{3,24}" placeholder="예: striker_07" />
+        </label>
+        <label class="field">
+          <span>이름</span>
+          <input name="name" class="input" required minlength="2" maxlength="30" placeholder="예: 홍길동" />
+        </label>
+        <label class="field">
+          <span>비밀번호 (8자 이상)</span>
+          <input name="password" type="password" class="input" required minlength="8" maxlength="64" placeholder="8자 이상 입력" />
+        </label>
+        <div class="two-col">
+          <label class="field">
+            <span>역할</span>
+            <select name="role" class="input">
+              <option value="PLAYER">플레이어</option>
+              <option value="HOST">매치 호스트</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>주 종목</span>
+            <select id="registerSportSelect" class="input">
+              <option value="FUTSAL">풋살</option>
+              <option value="SOCCER">축구</option>
+              <option value="BASKETBALL">농구</option>
+              <option value="BADMINTON">배드민턴</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>선호 포지션</span>
+          <select name="position" id="registerPositionSelect" class="input"></select>
+        </label>
+        <div id="registerError" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-dark btn-full btn-lg">회원가입 완료</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: MATCH DETAIL -->
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="modal-sheet modal-xl">
+      <div class="modal-head">
+        <div>
+          <div class="tag-row" id="detailBadges"></div>
+          <h3 id="detailTitle">매치 상세</h3>
+        </div>
+        <button class="btn-close" id="closeDetailModal" aria-label="닫기">
+          <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="detailBody" class="detail-body"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: SEND SCOUT OFFER -->
+  <div id="scoutModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="scoutModalTitle">
+    <div class="modal-sheet modal-sm">
+      <div class="modal-head">
+        <div>
+          <span class="tag tag-green">Direct Scout Offer</span>
+          <h3 id="scoutModalTitle">스카우트 제안 보내기</h3>
+        </div>
+        <button class="btn-close" id="closeScoutModal" aria-label="닫기">
+          <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="scoutTargetSummary" class="muted" style="margin-bottom:14px;"></div>
+
+      <div class="segmented" id="scoutTypeSwitch">
+        <button type="button" class="seg-item active" data-offer-type="MATCH_INVITE">내 매치 용병 초대</button>
+        <button type="button" class="seg-item" data-offer-type="TEAM_INVITE">우리 팀 영입 제안</button>
+      </div>
+
+      <form id="scoutOfferForm" class="stack">
+        <input type="hidden" name="profileId" id="scoutProfileIdInput" />
+        <input type="hidden" name="offerType" id="scoutOfferTypeInput" value="MATCH_INVITE" />
+
+        <label class="field" id="scoutMatchField">
+          <span>초대할 매치 (모집 중인 내 용병 매치)</span>
+          <select name="targetMatchId" id="scoutMatchSelect" class="input"></select>
+        </label>
+
+        <label class="field hidden" id="scoutTeamField">
+          <span>영입할 팀 (내가 팀장인 팀)</span>
+          <select name="targetTeamId" id="scoutTeamSelect" class="input"></select>
+        </label>
+
+        <label class="field">
+          <span>스카우트 제안 메시지 (5~200자)</span>
+          <textarea name="message" class="input textarea" rows="3" required minlength="5" maxlength="200" placeholder="포지션이 딱 맞아 초대드립니다! 함께 뛰고 싶습니다."></textarea>
+        </label>
+
+        <div id="scoutOfferError" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-dark btn-full btn-lg">스카우트 제안 발송</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

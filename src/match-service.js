@@ -1,0 +1,1615 @@
+import { randomBytes } from 'node:crypto';
+import { config } from './config.js';
+import { badInput, conflict, forbidden, notFound } from './errors.js';
+import { ALL_POSITIONS_SET, getCanonicalPositions, isValidPositionForSport } from './sports.js';
+
+const MAX_PARTY_SIZE = 3;
+const PARTY_CODE_REGEX = /^P-[A-Z0-9]{4,8}$/;
+
+function generatePartyCode() {
+  return `P-${randomBytes(3).toString('hex').slice(0, 4).toUpperCase()}`;
+}
+
+const ALLOWED_SPORTS = new Set(['FUTSAL', 'SOCCER', 'BASKETBALL', 'BADMINTON']);
+const ALLOWED_MATCH_TYPES = new Set(['MERCENARY', 'TEAM_BATTLE']);
+const ALLOWED_SKILL_LEVELS = new Set(['ANY', 'BEGINNER', 'INTERMEDIATE', 'ADVANCED']);
+const ALLOWED_TEAM_SKILLS = new Set(['BEGINNER', 'INTERMEDIATE', 'ADVANCED']);
+const ALLOWED_FEET = new Set(['RIGHT', 'LEFT', 'BOTH']);
+const ALLOWED_PROFILE_STATUS = new Set(['OPEN', 'PAUSED']);
+const DATE_TIME_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+function validateDateTimeRange(startTime, endTime) {
+  if (typeof startTime !== 'string' || !DATE_TIME_REGEX.test(startTime)) {
+    throw badInput('시작 시각은 YYYY-MM-DDTHH:MM 형식이어야 합니다.');
+  }
+  if (typeof endTime !== 'string' || !DATE_TIME_REGEX.test(endTime)) {
+    throw badInput('종료 시각은 YYYY-MM-DDTHH:MM 형식이어야 합니다.');
+  }
+  const startDate = new Date(startTime);
+  const endDate = new Date(endTime);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+    throw badInput('유효하지 않은 날짜/시각입니다.');
+  }
+  if (endTime <= startTime) {
+    throw badInput('종료 시각은 시작 시각보다 늦어야 합니다.');
+  }
+}
+
+function validateMatchPayload(input) {
+  const matchType = typeof input.matchType === 'string' ? input.matchType.trim().toUpperCase() : 'MERCENARY';
+  const skillLevel = typeof input.skillLevel === 'string' ? input.skillLevel.trim().toUpperCase() : 'ANY';
+  const title = typeof input.title === 'string' ? input.title.trim() : '';
+  const sport = typeof input.sport === 'string' ? input.sport.trim().toUpperCase() : '';
+  const location = typeof input.location === 'string' ? input.location.trim() : '';
+  const description = typeof input.description === 'string' ? input.description.trim() : '';
+  const startTime = typeof input.startTime === 'string' ? input.startTime.trim() : '';
+  const endTime = typeof input.endTime === 'string' ? input.endTime.trim() : '';
+  const fee = Number(input.fee ?? 0);
+  const maxPlayers = Number(input.maxPlayers);
+
+  if (!ALLOWED_MATCH_TYPES.has(matchType)) {
+    throw badInput('매치 유형은 MERCENARY 또는 TEAM_BATTLE이어야 합니다.');
+  }
+  if (!ALLOWED_SKILL_LEVELS.has(skillLevel)) {
+    throw badInput('권장 실력은 ANY, BEGINNER, INTERMEDIATE, ADVANCED 중 하나여야 합니다.');
+  }
+  if (title.length < 2 || title.length > 80) {
+    throw badInput('매치 제목은 2~80자여야 합니다.');
+  }
+  if (!ALLOWED_SPORTS.has(sport)) {
+    throw badInput('종목은 FUTSAL, SOCCER, BASKETBALL, BADMINTON 중 하나여야 합니다.');
+  }
+  if (location.length < 2 || location.length > 100) {
+    throw badInput('경기 장소는 2~100자여야 합니다.');
+  }
+  if (description.length > 500) {
+    throw badInput('매치 설명은 최대 500자까지 입력할 수 있습니다.');
+  }
+  validateDateTimeRange(startTime, endTime);
+
+  if (!Number.isInteger(fee) || fee < 0 || fee > 100000) {
+    throw badInput('참가비는 0원 이상 100,000원 이하의 정수여야 합니다.');
+  }
+  if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > 30) {
+    throw badInput('모집 정원은 2명 이상 30명 이하의 정수여야 합니다.');
+  }
+
+  return { matchType, skillLevel, title, sport, location, description, startTime, endTime, fee, maxPlayers };
+}
+
+function validateReason(reason, label = '사유') {
+  const clean = typeof reason === 'string' ? reason.trim() : '';
+  if (clean.length < 5 || clean.length > 200) {
+    throw badInput(`${label}는 공백 제외 5~200자로 입력해주세요.`);
+  }
+  return clean;
+}
+
+function validateScoreValue(value, label) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 50) {
+    throw badInput(`${label}는 0 이상 50 이하의 정수여야 합니다.`);
+  }
+  return n;
+}
+
+export function createMatchService(repo, { penaltyThreshold = config.penaltyThreshold } = {}) {
+  const db = repo.db;
+
+  function withTransaction(work) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {}
+      throw err;
+    }
+  }
+
+  function ensureHostOrAdmin(actor, match) {
+    if (actor.role === 'ADMIN') return;
+    if (match.matchType === 'TEAM_BATTLE' && match.homeTeamId) {
+      const homeTeam = repo.getTeamById(match.homeTeamId);
+      if (homeTeam && homeTeam.captainId === actor.id) return;
+    }
+    if (actor.role !== 'HOST' || match.hostId !== actor.id) {
+      throw forbidden('FORBIDDEN', '해당 매치의 담당 호스트(또는 홈 팀장)·관리자만 수행할 수 있습니다.');
+    }
+  }
+
+  return {
+    // =========================================================
+    // 1. Teams (크루/팀 창단, 가입, 탈퇴, 페널티 해제)
+    // =========================================================
+    createTeam(actor, input) {
+      if (actor.role === 'ADMIN') {
+        throw forbidden('FORBIDDEN', '관리자 계정은 팀을 직접 창단할 수 없습니다.');
+      }
+      const name = typeof input?.name === 'string' ? input.name.trim() : '';
+      const sport = typeof input?.sport === 'string' ? input.sport.trim().toUpperCase() : 'FUTSAL';
+      const skillLevel = typeof input?.skillLevel === 'string' ? input.skillLevel.trim().toUpperCase() : 'INTERMEDIATE';
+      const color = typeof input?.color === 'string' ? input.color.trim() : '#10b981';
+      const description = typeof input?.description === 'string' ? input.description.trim() : '';
+
+      if (name.length < 2 || name.length > 30) {
+        throw badInput('팀 이름은 2~30자여야 합니다.');
+      }
+      if (!ALLOWED_SPORTS.has(sport)) {
+        throw badInput('종목은 FUTSAL, SOCCER, BASKETBALL, BADMINTON 중 하나여야 합니다.');
+      }
+      if (!ALLOWED_TEAM_SKILLS.has(skillLevel)) {
+        throw badInput('팀 실력은 BEGINNER, INTERMEDIATE, ADVANCED 중 하나여야 합니다.');
+      }
+      if (!HEX_COLOR_REGEX.test(color)) {
+        throw badInput('팀 컬러는 #RRGGBB 형식이어야 합니다.');
+      }
+      if (description.length > 300) {
+        throw badInput('팀 소개는 300자 이내여야 합니다.');
+      }
+
+      return withTransaction(() => {
+        if (repo.getTeamByName(name)) {
+          throw conflict('TEAM_NAME_TAKEN', '이미 사용 중인 팀 이름입니다.');
+        }
+        let team;
+        try {
+          team = repo.insertTeam({ name, sport, skillLevel, color, description, captainId: actor.id });
+        } catch (err) {
+          if (String(err.message).includes('UNIQUE constraint failed')) {
+            throw conflict('TEAM_NAME_TAKEN', '이미 사용 중인 팀 이름입니다.');
+          }
+          throw err;
+        }
+        repo.insertTeamMember(team.id, actor.id, 'CAPTAIN');
+        repo.insertAuditLog({
+          targetTeamId: team.id,
+          actorId: actor.id,
+          action: 'CREATE_TEAM',
+          toStatus: 'ACTIVE',
+          reason: `팀 "${team.name}" 창단`,
+        });
+        return repo.getTeamById(team.id);
+      });
+    },
+
+    joinTeam(actor, teamId) {
+      if (actor.role === 'ADMIN') {
+        throw forbidden('FORBIDDEN', '관리자 계정은 팀에 가입할 수 없습니다.');
+      }
+      return withTransaction(() => {
+        const team = repo.getTeamById(teamId);
+        if (!team) throw notFound('팀');
+        if (repo.findTeamMember(teamId, actor.id)) {
+          throw conflict('ALREADY_TEAM_MEMBER', '이미 가입된 팀입니다.');
+        }
+        repo.insertTeamMember(teamId, actor.id, 'MEMBER');
+        return { team: repo.getTeamById(teamId), members: repo.listTeamMembers(teamId) };
+      });
+    },
+
+    leaveTeam(actor, teamId) {
+      return withTransaction(() => {
+        const team = repo.getTeamById(teamId);
+        if (!team) throw notFound('팀');
+        const membership = repo.findTeamMember(teamId, actor.id);
+        if (!membership) {
+          throw conflict('NOT_TEAM_MEMBER', '소속되어 있지 않은 팀입니다.');
+        }
+        if (membership.role === 'CAPTAIN') {
+          throw conflict('CAPTAIN_CANNOT_LEAVE', '팀장은 팀을 탈퇴할 수 없습니다.');
+        }
+        repo.deleteTeamMember(teamId, actor.id);
+        return { team: repo.getTeamById(teamId), members: repo.listTeamMembers(teamId) };
+      });
+    },
+
+    resetTeamPenalty(actor, teamId, reason) {
+      if (actor.role !== 'ADMIN') {
+        throw forbidden('FORBIDDEN', '관리자(ADMIN)만 팀 페널티를 해제할 수 있습니다.');
+      }
+      const cleanReason = validateReason(reason, '팀 페널티 해제 사유');
+      return withTransaction(() => {
+        const team = repo.getTeamById(teamId);
+        if (!team) throw notFound('팀');
+        if (team.noShowCount === 0 && !team.penaltyActive) {
+          throw conflict('INVALID_STATE', '노쇼 기록이나 페널티가 없는 팀입니다.');
+        }
+        const updated = repo.resetTeamPenalty(teamId);
+        repo.insertAuditLog({
+          targetTeamId: teamId,
+          actorId: actor.id,
+          action: 'RESET_TEAM_PENALTY',
+          fromStatus: team.penaltyActive ? 'RESTRICTED' : 'WARNING',
+          toStatus: 'ACTIVE',
+          reason: cleanReason,
+        });
+        return updated;
+      });
+    },
+
+    // =========================================================
+    // 2. Matches (개설, 수정, 마감, 완료, 취소)
+    // =========================================================
+    createMatch(actor, input) {
+      const data = validateMatchPayload(input || {});
+
+      return withTransaction(() => {
+        let homeTeamId = null;
+
+        if (data.matchType === 'TEAM_BATTLE') {
+          const requestedHomeTeamId = Number(input?.homeTeamId);
+          if (!Number.isInteger(requestedHomeTeamId) || requestedHomeTeamId <= 0) {
+            throw badInput('팀 대결 매치 개설 시 홈 팀(homeTeamId)을 선택해야 합니다.');
+          }
+          const homeTeam = repo.getTeamById(requestedHomeTeamId);
+          if (!homeTeam) throw notFound('홈 팀');
+          if (actor.role !== 'ADMIN' && homeTeam.captainId !== actor.id) {
+            throw forbidden('FORBIDDEN', '선택한 홈 팀의 팀장(CAPTAIN)만 팀 대결 매치를 개설할 수 있습니다.');
+          }
+          if (homeTeam.penaltyActive) {
+            throw forbidden(
+              'TEAM_PENALTY_RESTRICTED',
+              `팀 "${homeTeam.name}"은(는) 노쇼 누적(${homeTeam.noShowCount}회)으로 대결 개설이 제한되어 있습니다.`
+            );
+          }
+          const overlap = repo.findOverlappingTeamMatch(homeTeam.id, data.startTime, data.endTime);
+          if (overlap) {
+            throw conflict(
+              'TEAM_TIME_CONFLICT',
+              `홈 팀이 같은 시간대 다른 대결("${overlap.title}")에 이미 예정되어 있습니다.`
+            );
+          }
+          homeTeamId = homeTeam.id;
+        } else {
+          if (actor.role !== 'HOST' && actor.role !== 'ADMIN') {
+            throw forbidden('FORBIDDEN', '호스트(HOST) 또는 관리자만 용병 매치를 개설할 수 있습니다.');
+          }
+        }
+
+        const match = repo.insertMatch({
+          hostId: actor.id,
+          homeTeamId,
+          ...data,
+        });
+
+        repo.insertAuditLog({
+          matchId: match.id,
+          targetTeamId: homeTeamId,
+          actorId: actor.id,
+          action: 'CREATE_MATCH',
+          fromStatus: null,
+          toStatus: 'RECRUITING',
+        });
+        return match;
+      });
+    },
+
+    updateMatch(actor, matchId, input) {
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+        ensureHostOrAdmin(actor, match);
+
+        if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
+          throw conflict('INVALID_STATE', '모집 중(RECRUITING) 또는 정원 마감(FULL) 상태에서만 매치를 수정할 수 있습니다.');
+        }
+
+        const merged = {
+          matchType: match.matchType,
+          skillLevel: input?.skillLevel ?? match.skillLevel,
+          title: input?.title ?? match.title,
+          sport: input?.sport ?? match.sport,
+          location: input?.location ?? match.location,
+          description: input?.description ?? match.description,
+          startTime: input?.startTime ?? match.startTime,
+          endTime: input?.endTime ?? match.endTime,
+          fee: input?.fee ?? match.fee,
+          maxPlayers: input?.maxPlayers ?? match.maxPlayers,
+        };
+        const data = validateMatchPayload(merged);
+
+        const activeCount = repo.countActiveParticipants(matchId);
+        if (activeCount > 0 && (data.startTime !== match.startTime || data.endTime !== match.endTime)) {
+          throw conflict(
+            'PARTICIPANTS_EXIST',
+            '이미 참가자나 대기자가 있는 매치는 경기 시간을 변경할 수 없습니다.'
+          );
+        }
+        if (match.matchType === 'TEAM_BATTLE' && match.pendingChallengeCount > 0 && (data.startTime !== match.startTime || data.endTime !== match.endTime)) {
+          throw conflict('CHALLENGES_EXIST', '이미 대결 신청이 접수된 매치는 경기 시간을 변경할 수 없습니다.');
+        }
+
+        if (data.maxPlayers < match.confirmedCount) {
+          throw conflict(
+            'MAX_PLAYERS_TOO_SMALL',
+            `현재 확정 인원(${match.confirmedCount}명)보다 적은 정원으로 줄일 수 없습니다.`
+          );
+        }
+
+        let confirmedCount = match.confirmedCount;
+        let nextStatus =
+          match.matchType === 'MERCENARY' && confirmedCount >= data.maxPlayers ? 'FULL' : 'RECRUITING';
+
+        repo.updateMatchFields(matchId, {
+          ...data,
+          status: nextStatus,
+        });
+
+        const updateLogId = repo.insertAuditLog({
+          matchId,
+          actorId: actor.id,
+          action: 'UPDATE_MATCH',
+          fromStatus: match.status,
+          toStatus: nextStatus,
+        });
+
+        const promotedList = [];
+        if (match.matchType === 'MERCENARY') {
+          while (confirmedCount < data.maxPlayers) {
+            const nextWaiter = repo.findNextWaitlisted(matchId);
+            if (!nextWaiter) break;
+            const promoted = repo.updateParticipationStatus(nextWaiter.id, 'CONFIRMED');
+            confirmedCount += 1;
+            repo.insertAuditLog({
+              matchId,
+              participationId: promoted.id,
+              targetUserId: promoted.userId,
+              actorId: actor.id,
+              action: 'AUTO_PROMOTE',
+              fromStatus: 'WAITLISTED',
+              toStatus: 'CONFIRMED',
+              reason: '정원 증원으로 자동 승급',
+              causeLogId: updateLogId,
+            });
+            promotedList.push(promoted);
+          }
+          nextStatus = confirmedCount >= data.maxPlayers ? 'FULL' : 'RECRUITING';
+        }
+
+        const updatedMatch = repo.updateMatchStatusAndCount(matchId, {
+          status: nextStatus,
+          confirmedCount,
+        });
+
+        return { match: updatedMatch, promoted: promotedList };
+      });
+    },
+
+    // =========================================================
+    // 3. Mercenary Participations & A/B Team Assignment
+    // =========================================================
+    joinMatch(actor, matchId, { position, friendUsernames = [], partyCode } = {}) {
+      const explicitPosition = typeof position === 'string' && position.trim() ? position.trim().toUpperCase() : null;
+      if (explicitPosition && !ALL_POSITIONS_SET.has(explicitPosition)) {
+        throw badInput('유효하지 않은 포지션 값입니다.');
+      }
+
+      if (!Array.isArray(friendUsernames)) {
+        throw badInput('friendUsernames는 문자열 배열이어야 합니다.');
+      }
+      const cleanFriendUsernames = friendUsernames
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter(Boolean);
+
+      const requestedPartyCode =
+        typeof partyCode === 'string' && partyCode.trim() ? partyCode.trim().toUpperCase() : null;
+      if (requestedPartyCode && !PARTY_CODE_REGEX.test(requestedPartyCode)) {
+        throw badInput('동반 초대 코드는 P-XXXX 형식이어야 합니다.');
+      }
+      if (cleanFriendUsernames.length > 0 && requestedPartyCode) {
+        throw badInput('친구 아이디 동반 신청과 초대 코드 합류는 동시에 사용할 수 없습니다.');
+      }
+      if (1 + cleanFriendUsernames.length > MAX_PARTY_SIZE) {
+        throw badInput(`소셜 매치 밸런스를 위해 친구와 함께 신청은 본인 포함 최대 ${MAX_PARTY_SIZE}명까지 가능합니다.`);
+      }
+      if (new Set(cleanFriendUsernames).size !== cleanFriendUsernames.length) {
+        throw badInput('중복된 친구 아이디가 입력되었습니다.');
+      }
+
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+
+        if (match.matchType !== 'MERCENARY') {
+          throw conflict('INVALID_MATCH_TYPE', '팀 대결 매치에는 개인 용병 신청 대신 팀 대결 신청을 이용해주세요.');
+        }
+
+        if (actor.role === 'ADMIN') {
+          throw forbidden('FORBIDDEN', '관리자 계정은 용병으로 참가 신청할 수 없습니다.');
+        }
+
+        if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
+          throw conflict('INVALID_STATE', '모집이 마감되었거나 종료·취소된 매치에는 신청할 수 없습니다.');
+        }
+
+        let requestedPosition = explicitPosition;
+        if (requestedPosition) {
+          if (!isValidPositionForSport(match.sport, requestedPosition)) {
+            throw badInput(
+              `${match.sport} 매치의 포지션은 ${getCanonicalPositions(match.sport).join(', ')} 중 하나여야 합니다.`
+            );
+          }
+        } else {
+          requestedPosition = isValidPositionForSport(match.sport, actor.position) ? actor.position : 'ALL';
+        }
+
+        // 동반 신청 대상자(본인 + 친구들) 목록 구성 및 전원 사전 검증 (All-or-Nothing)
+        const applicantEntries = [{ user: repo.getUserById(actor.id), position: requestedPosition, isSelf: true }];
+        for (const friendUsername of cleanFriendUsernames) {
+          if (friendUsername === actor.username) {
+            throw badInput('본인 아이디는 친구 목록에 입력할 수 없습니다.');
+          }
+          const friendUser = repo.getUserByUsername(friendUsername);
+          if (!friendUser) {
+            throw notFound(`친구 아이디(@${friendUsername})`);
+          }
+          if (friendUser.role === 'ADMIN') {
+            throw forbidden('FORBIDDEN', `관리자 계정(@${friendUsername})은 용병으로 동반 신청할 수 없습니다.`);
+          }
+          const friendPos = isValidPositionForSport(match.sport, friendUser.position) ? friendUser.position : 'ALL';
+          applicantEntries.push({ user: friendUser, position: friendPos, isSelf: false });
+        }
+
+        // 초대 코드(partyCode) 합류 검증
+        let activePartyCode = requestedPartyCode;
+        if (activePartyCode) {
+          const partyCount = repo.countActivePartyMembers(matchId, activePartyCode);
+          if (partyCount === 0) {
+            throw notFound(`동반 초대 코드(${activePartyCode})`);
+          }
+          if (partyCount + applicantEntries.length > MAX_PARTY_SIZE) {
+            throw conflict(
+              'PARTY_FULL',
+              `해당 동반 그룹(${activePartyCode})은 이미 최대 인원(${MAX_PARTY_SIZE}명)에 도달했습니다.`
+            );
+          }
+        } else if (applicantEntries.length > 1) {
+          activePartyCode = generatePartyCode();
+        } else {
+          // 1인 신청에도 나중에 친구를 초대할 수 있도록 고유 초대 코드 부여
+          activePartyCode = generatePartyCode();
+        }
+
+        // 전원 규칙 검사 (호스트 셀프 참가, 페널티, 중복 신청, 시간 중복)
+        for (const entry of applicantEntries) {
+          const u = entry.user;
+          if (match.hostId === u.id) {
+            throw forbidden(
+              'SELF_JOIN_FORBIDDEN',
+              entry.isSelf
+                ? '본인이 개설한 매치에는 용병으로 신청할 수 없습니다.'
+                : `매치 호스트(@${u.username})는 용병으로 동반 신청할 수 없습니다.`
+            );
+          }
+          if (u.penaltyActive) {
+            throw forbidden(
+              'PENALTY_RESTRICTED',
+              entry.isSelf
+                ? `노쇼 누적(${u.noShowCount}회)으로 신규 매치 참가가 제한된 상태입니다. 관리자에게 해제를 요청하세요.`
+                : `동반 친구 ${u.name}(@${u.username})님이 노쇼 누적(${u.noShowCount}회)으로 참가 제한 상태입니다.`
+            );
+          }
+          const existing = repo.findParticipationByMatchAndUser(matchId, u.id);
+          if (existing) {
+            throw conflict(
+              'ALREADY_JOINED',
+              entry.isSelf
+                ? '이미 신청했거나 취소 이력이 있는 매치입니다. 동일 매치 중복·재신청은 허용되지 않습니다.'
+                : `동반 친구 ${u.name}(@${u.username})님은 이미 이 매치에 신청 이력이 있습니다.`
+            );
+          }
+          const overlapping = repo.findOverlappingParticipation(u.id, match.startTime, match.endTime, matchId);
+          if (overlapping) {
+            throw conflict(
+              'TIME_CONFLICT',
+              entry.isSelf
+                ? `시간이 겹치는 다른 매치("${overlapping.title}", ${overlapping.start_time}~${overlapping.end_time})에 이미 신청되어 있습니다.`
+                : `동반 친구 ${u.name}(@${u.username})님이 같은 시간대 다른 매치("${overlapping.title}")에 이미 신청되어 있습니다.`
+            );
+          }
+        }
+
+        const remainingSeats = match.maxPlayers - match.confirmedCount;
+        const isGroupSignup = applicantEntries.length > 1;
+        if (isGroupSignup && remainingSeats < applicantEntries.length) {
+          throw conflict(
+            'INSUFFICIENT_SEATS',
+            `남은 확정 자리가 ${Math.max(0, remainingSeats)}자리뿐이라 ${applicantEntries.length}명 동반 신청이 불가합니다. 개별 신청 또는 대기열을 이용해주세요.`
+          );
+        }
+
+        const isConfirmed = remainingSeats >= applicantEntries.length;
+        const nextParticipationStatus = isConfirmed ? 'CONFIRMED' : 'WAITLISTED';
+        const insertedParticipations = [];
+
+        for (const entry of applicantEntries) {
+          let participation;
+          try {
+            participation = repo.insertParticipation({
+              matchId,
+              userId: entry.user.id,
+              position: entry.position,
+              status: nextParticipationStatus,
+              partyCode: activePartyCode,
+            });
+          } catch (err) {
+            if (String(err.message).includes('UNIQUE constraint failed')) {
+              throw conflict('ALREADY_JOINED', '이미 신청한 매치입니다.');
+            }
+            throw err;
+          }
+          insertedParticipations.push(participation);
+        }
+
+        let updatedMatch = match;
+        if (isConfirmed) {
+          const nextConfirmedCount = match.confirmedCount + insertedParticipations.length;
+          const nextMatchStatus = nextConfirmedCount >= match.maxPlayers ? 'FULL' : 'RECRUITING';
+          updatedMatch = repo.updateMatchStatusAndCount(matchId, {
+            status: nextMatchStatus,
+            confirmedCount: nextConfirmedCount,
+          });
+        } else {
+          updatedMatch = repo.getMatchById(matchId);
+        }
+
+        for (const p of insertedParticipations) {
+          repo.insertAuditLog({
+            matchId,
+            participationId: p.id,
+            targetUserId: p.userId,
+            actorId: actor.id,
+            action: isConfirmed ? 'JOIN_CONFIRMED' : 'JOIN_WAITLISTED',
+            fromStatus: null,
+            toStatus: nextParticipationStatus,
+            reason:
+              isGroupSignup
+                ? `친구 동반 신청 (${activePartyCode} · ${insertedParticipations.length}명)`
+                : requestedPartyCode
+                  ? `친구 초대 코드(${activePartyCode}) 합류`
+                  : null,
+          });
+        }
+
+        return {
+          participation: insertedParticipations[0],
+          participations: insertedParticipations,
+          partyCode: activePartyCode,
+          match: updatedMatch,
+        };
+      });
+    },
+
+    cancelParticipation(actor, participationId) {
+      return withTransaction(() => {
+        const participation = repo.getParticipationById(participationId);
+        if (!participation) throw notFound('참가 신청');
+
+        if (participation.userId !== actor.id) {
+          throw forbidden('FORBIDDEN', '본인의 참가 신청만 취소할 수 있습니다.');
+        }
+
+        if (participation.status !== 'CONFIRMED' && participation.status !== 'WAITLISTED') {
+          throw conflict('INVALID_STATE', '이미 취소되었거나 처리 완료된 참가 내역입니다.');
+        }
+
+        const match = repo.getMatchById(participation.matchId);
+        if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
+          throw conflict('INVALID_STATE', '모집이 확정되었거나 종료·취소된 매치는 자진 취소할 수 없습니다.');
+        }
+
+        const previousStatus = participation.status;
+        const cancelled = repo.updateParticipationStatus(participation.id, 'CANCELLED');
+        const cancelLogId = repo.insertAuditLog({
+          matchId: match.id,
+          participationId: cancelled.id,
+          targetUserId: actor.id,
+          actorId: actor.id,
+          action: 'CANCEL_PARTICIPATION',
+          fromStatus: previousStatus,
+          toStatus: 'CANCELLED',
+        });
+
+        let promoted = null;
+        let updatedMatch = match;
+
+        if (previousStatus === 'CONFIRMED') {
+          const nextWaiter = repo.findNextWaitlisted(match.id);
+          if (nextWaiter) {
+            promoted = repo.updateParticipationStatus(nextWaiter.id, 'CONFIRMED');
+            repo.insertAuditLog({
+              matchId: match.id,
+              participationId: promoted.id,
+              targetUserId: promoted.userId,
+              actorId: actor.id,
+              action: 'AUTO_PROMOTE',
+              fromStatus: 'WAITLISTED',
+              toStatus: 'CONFIRMED',
+              reason: '확정자 취소로 대기열 1순위 자동 승급',
+              causeLogId: cancelLogId,
+            });
+            updatedMatch = repo.getMatchById(match.id);
+          } else {
+            const nextConfirmedCount = Math.max(0, match.confirmedCount - 1);
+            const nextMatchStatus = nextConfirmedCount < match.maxPlayers ? 'RECRUITING' : 'FULL';
+            updatedMatch = repo.updateMatchStatusAndCount(match.id, {
+              status: nextMatchStatus,
+              confirmedCount: nextConfirmedCount,
+            });
+          }
+        } else {
+          updatedMatch = repo.getMatchById(match.id);
+        }
+
+        return { cancelled, promoted, match: updatedMatch };
+      });
+    },
+
+    assignTeams(actor, matchId) {
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+        ensureHostOrAdmin(actor, match);
+
+        if (match.matchType !== 'MERCENARY') {
+          throw conflict('INVALID_MATCH_TYPE', '용병 매치에서만 A/B 팀 배정을 사용할 수 있습니다.');
+        }
+        if (match.status === 'COMPLETED' || match.status === 'CANCELLED') {
+          throw conflict('INVALID_STATE', '종료되었거나 취소된 매치는 팀 배정을 변경할 수 없습니다.');
+        }
+
+        const activeRoster = repo
+          .listParticipationsByMatch(matchId)
+          .filter((p) => p.status === 'CONFIRMED' || p.status === 'ATTENDED');
+
+        if (activeRoster.length < 2) {
+          throw conflict('NOT_ENOUGH_PLAYERS', '팀 배정을 위해서는 최소 2명 이상의 확정 참가자가 필요합니다.');
+        }
+
+        // 플랩풋볼 방식: 동반 친구 그룹(partyCode 2~3인)을 우선 같은 팀에 배정 + 나머지는 포지션 균형 배치
+        const order = {
+          GK: 1, C: 1, BACK: 1,
+          FIXO: 2, DF: 2, PF: 2, FRONT: 2,
+          ALA: 3, MF: 3, PG: 3, SG: 3,
+          PIVO: 4, FW: 4, SF: 4,
+          SINGLES: 5, ALL: 6,
+        };
+
+        const partyMap = new Map();
+        for (const p of activeRoster) {
+          if (p.partyCode) {
+            if (!partyMap.has(p.partyCode)) partyMap.set(p.partyCode, []);
+            partyMap.get(p.partyCode).push(p);
+          }
+        }
+
+        const multiParties = [...partyMap.values()]
+          .filter((members) => members.length >= 2)
+          .sort((a, b) => b.length - a.length);
+        const groupedIds = new Set(multiParties.flat().map((p) => p.id));
+        const solos = activeRoster
+          .filter((p) => !groupedIds.has(p.id))
+          .sort((a, b) => (order[a.position] || 9) - (order[b.position] || 9) || a.id - b.id);
+
+        const maxPerTeam = Math.ceil(activeRoster.length / 2);
+        let countA = 0;
+        let countB = 0;
+        const assigned = [];
+        let keptParties = 0;
+
+        for (const group of multiParties) {
+          // 인원 균형 한도(maxPerTeam)를 넘지 않으면 전원 같은 팀 배정
+          if (countA <= countB && countA + group.length <= maxPerTeam) {
+            for (const p of group) {
+              countA += 1;
+              assigned.push(repo.updateParticipationTeam(p.id, 'A'));
+            }
+            keptParties += 1;
+          } else if (countB + group.length <= maxPerTeam) {
+            for (const p of group) {
+              countB += 1;
+              assigned.push(repo.updateParticipationTeam(p.id, 'B'));
+            }
+            keptParties += 1;
+          } else {
+            // 소셜 밸런스 유지를 위해 불가피한 경우 분할 배정
+            for (const p of group) {
+              const target = countA <= countB ? 'A' : 'B';
+              if (target === 'A') countA += 1;
+              else countB += 1;
+              assigned.push(repo.updateParticipationTeam(p.id, target));
+            }
+          }
+        }
+
+        for (const p of solos) {
+          const targetTeam = countA <= countB ? 'A' : 'B';
+          if (targetTeam === 'A') countA += 1;
+          else countB += 1;
+          assigned.push(repo.updateParticipationTeam(p.id, targetTeam));
+        }
+
+        const partyNote = keptParties > 0 ? ` · 동반 친구 ${keptParties}그룹 같은 팀 우선 배정` : '';
+        repo.insertAuditLog({
+          matchId,
+          actorId: actor.id,
+          action: 'ASSIGN_TEAMS',
+          reason: `포지션 균형 팀 배정 완료 (RED ${countA}명 vs BLUE ${countB}명${partyNote})`,
+        });
+
+        return { participations: assigned, teamACount: countA, teamBCount: countB, keptParties };
+      });
+    },
+
+    swapParticipationTeam(actor, participationId, targetTeam) {
+      if (targetTeam !== 'A' && targetTeam !== 'B') {
+        throw badInput('팀은 A 또는 B만 지정할 수 있습니다.');
+      }
+      return withTransaction(() => {
+        const participation = repo.getParticipationById(participationId);
+        if (!participation) throw notFound('참가 신청');
+
+        const match = repo.getMatchById(participation.matchId);
+        ensureHostOrAdmin(actor, match);
+
+        if (match.matchType !== 'MERCENARY') {
+          throw conflict('INVALID_MATCH_TYPE', '용병 매치에서만 참가자 팀을 변경할 수 있습니다.');
+        }
+        if (match.status === 'COMPLETED' || match.status === 'CANCELLED') {
+          throw conflict('INVALID_STATE', '종료되었거나 취소된 매치는 팀을 변경할 수 없습니다.');
+        }
+        if (participation.status !== 'CONFIRMED' && participation.status !== 'ATTENDED') {
+          throw conflict('INVALID_STATE', '확정 또는 출석 상태의 참가자만 팀을 배정할 수 있습니다.');
+        }
+
+        const prevTeam = participation.team || '미배정';
+        const updated = repo.updateParticipationTeam(participation.id, targetTeam);
+        repo.insertAuditLog({
+          matchId: match.id,
+          participationId: participation.id,
+          targetUserId: participation.userId,
+          actorId: actor.id,
+          action: 'SWAP_TEAM',
+          fromStatus: prevTeam,
+          toStatus: targetTeam,
+        });
+        return updated;
+      });
+    },
+
+    // =========================================================
+    // 4. Team Battle Challenges (대결 신청, 철회, 수락, 거절)
+    // =========================================================
+    sendChallenge(actor, matchId, { challengerTeamId, message } = {}) {
+      const teamId = Number(challengerTeamId);
+      if (!Number.isInteger(teamId) || teamId <= 0) {
+        throw badInput('대결을 신청할 팀(challengerTeamId)을 선택해주세요.');
+      }
+      const cleanMessage = validateReason(message, '출사표 메시지');
+
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+
+        if (match.matchType !== 'TEAM_BATTLE') {
+          throw conflict('INVALID_MATCH_TYPE', '팀 대결 매치(TEAM_BATTLE)에만 대결을 신청할 수 있습니다.');
+        }
+        if (match.status !== 'RECRUITING') {
+          throw conflict('INVALID_STATE', '이미 대결이 성사되었거나 종료·취소된 매치입니다.');
+        }
+
+        const challengerTeam = repo.getTeamById(teamId);
+        if (!challengerTeam) throw notFound('도전 팀');
+
+        if (challengerTeam.captainId !== actor.id) {
+          throw forbidden('FORBIDDEN', '해당 팀의 팀장(CAPTAIN)만 대결을 신청할 수 있습니다.');
+        }
+        if (challengerTeam.id === match.homeTeamId) {
+          throw forbidden('SELF_CHALLENGE_FORBIDDEN', '본인 팀이 개설한 매치에는 대결을 신청할 수 없습니다.');
+        }
+        if (challengerTeam.penaltyActive) {
+          throw forbidden(
+            'TEAM_PENALTY_RESTRICTED',
+            `팀 "${challengerTeam.name}"은(는) 노쇼 누적(${challengerTeam.noShowCount}회)으로 대결 신청이 제한되어 있습니다.`
+          );
+        }
+
+        const existing = repo.findChallengeByMatchAndTeam(matchId, challengerTeam.id);
+        if (existing) {
+          throw conflict('ALREADY_CHALLENGED', '이미 이 매치에 대결을 신청한 이력이 있는 팀입니다.');
+        }
+
+        const overlap = repo.findOverlappingTeamMatch(challengerTeam.id, match.startTime, match.endTime, matchId);
+        if (overlap) {
+          throw conflict(
+            'TEAM_TIME_CONFLICT',
+            `도전 팀이 같은 시간대 다른 대결("${overlap.title}")에 이미 확정되어 있습니다.`
+          );
+        }
+
+        let challenge;
+        try {
+          challenge = repo.insertChallenge({
+            matchId,
+            challengerTeamId: challengerTeam.id,
+            requesterId: actor.id,
+            message: cleanMessage,
+          });
+        } catch (err) {
+          if (String(err.message).includes('UNIQUE constraint failed')) {
+            throw conflict('ALREADY_CHALLENGED', '이미 이 매치에 대결을 신청한 팀입니다.');
+          }
+          throw err;
+        }
+
+        repo.insertAuditLog({
+          matchId,
+          targetTeamId: challengerTeam.id,
+          actorId: actor.id,
+          action: 'SEND_CHALLENGE',
+          fromStatus: null,
+          toStatus: 'PENDING',
+          reason: cleanMessage,
+        });
+
+        return challenge;
+      });
+    },
+
+    withdrawChallenge(actor, challengeId) {
+      return withTransaction(() => {
+        const challenge = repo.getChallengeById(challengeId);
+        if (!challenge) throw notFound('대결 신청');
+
+        const team = repo.getTeamById(challenge.challengerTeamId);
+        if (team.captainId !== actor.id) {
+          throw forbidden('FORBIDDEN', '신청 팀의 팀장만 대결 신청을 철회할 수 있습니다.');
+        }
+        if (challenge.status !== 'PENDING') {
+          throw conflict('INVALID_STATE', '대기(PENDING) 상태의 대결 신청만 철회할 수 있습니다.');
+        }
+
+        const updated = repo.updateChallengeStatus(challengeId, 'WITHDRAWN', '도전 팀장 직접 철회');
+        repo.insertAuditLog({
+          matchId: challenge.matchId,
+          targetTeamId: challenge.challengerTeamId,
+          actorId: actor.id,
+          action: 'WITHDRAW_CHALLENGE',
+          fromStatus: 'PENDING',
+          toStatus: 'WITHDRAWN',
+        });
+        return updated;
+      });
+    },
+
+    acceptChallenge(actor, challengeId) {
+      return withTransaction(() => {
+        const challenge = repo.getChallengeById(challengeId);
+        if (!challenge) throw notFound('대결 신청');
+
+        const match = repo.getMatchById(challenge.matchId);
+        ensureHostOrAdmin(actor, match);
+
+        if (match.matchType !== 'TEAM_BATTLE') {
+          throw conflict('INVALID_MATCH_TYPE', '팀 대결 매치가 아닙니다.');
+        }
+        if (match.status !== 'RECRUITING' || challenge.status !== 'PENDING') {
+          throw conflict('INVALID_STATE', '대기 중인 대결 신청만 수락할 수 있습니다.');
+        }
+
+        // 수락 시점에 원정 팀의 동시간대 확정 매치 충돌 재검사
+        const overlap = repo.findOverlappingTeamMatch(
+          challenge.challengerTeamId,
+          match.startTime,
+          match.endTime,
+          match.id
+        );
+        if (overlap) {
+          throw conflict(
+            'TEAM_TIME_CONFLICT',
+            `상대 팀("${challenge.challengerTeamName}")이 그사이 동시간대 다른 대결("${overlap.title}")에 확정되었습니다.`
+          );
+        }
+
+        const accepted = repo.updateChallengeStatus(challenge.id, 'ACCEPTED');
+        const acceptLogId = repo.insertAuditLog({
+          matchId: match.id,
+          targetTeamId: challenge.challengerTeamId,
+          actorId: actor.id,
+          action: 'ACCEPT_CHALLENGE',
+          fromStatus: 'RECRUITING',
+          toStatus: 'CLOSED',
+          reason: `${challenge.challengerTeamName} 대결 수락`,
+        });
+
+        // 같은 매치의 다른 PENDING 신청들을 단일 트랜잭션으로 자동 거절
+        const others = repo.listPendingChallengesForMatch(match.id, challenge.id);
+        const autoRejected = [];
+        for (const other of others) {
+          const rej = repo.updateChallengeStatus(
+            other.id,
+            'REJECTED',
+            `${challenge.challengerTeamName} 팀과 대결이 성사되어 자동 거절되었습니다.`
+          );
+          repo.insertAuditLog({
+            matchId: match.id,
+            targetTeamId: other.challengerTeamId,
+            actorId: actor.id,
+            action: 'AUTO_REJECT_CHALLENGE',
+            fromStatus: 'PENDING',
+            toStatus: 'REJECTED',
+            reason: '타 팀 대결 성사로 자동 거절',
+            causeLogId: acceptLogId,
+          });
+          autoRejected.push(rej);
+        }
+
+        const updatedMatch = repo.updateMatchStatusAndCount(match.id, {
+          status: 'CLOSED',
+          confirmedCount: match.confirmedCount,
+          awayTeamId: challenge.challengerTeamId,
+        });
+
+        return { match: updatedMatch, accepted, autoRejected };
+      });
+    },
+
+    rejectChallenge(actor, challengeId, reason) {
+      const cleanReason = validateReason(reason, '거절 사유');
+      return withTransaction(() => {
+        const challenge = repo.getChallengeById(challengeId);
+        if (!challenge) throw notFound('대결 신청');
+
+        const match = repo.getMatchById(challenge.matchId);
+        ensureHostOrAdmin(actor, match);
+
+        if (match.status !== 'RECRUITING' || challenge.status !== 'PENDING') {
+          throw conflict('INVALID_STATE', '대기 중인 대결 신청만 거절할 수 있습니다.');
+        }
+
+        const rejected = repo.updateChallengeStatus(challenge.id, 'REJECTED', cleanReason);
+        repo.insertAuditLog({
+          matchId: match.id,
+          targetTeamId: challenge.challengerTeamId,
+          actorId: actor.id,
+          action: 'REJECT_CHALLENGE',
+          fromStatus: 'PENDING',
+          toStatus: 'REJECTED',
+          reason: cleanReason,
+        });
+        return rejected;
+      });
+    },
+
+    // =========================================================
+    // 5. Match Lifecycle (Close, Attendance, Complete, Cancel)
+    // =========================================================
+    closeMatch(actor, matchId) {
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+        ensureHostOrAdmin(actor, match);
+
+        if (match.matchType === 'TEAM_BATTLE') {
+          throw conflict('INVALID_STATE', '팀 대결 매치는 상대 팀의 대결 신청을 수락하면 자동으로 확정(CLOSED)됩니다.');
+        }
+        if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
+          throw conflict('INVALID_STATE', '모집 중(RECRUITING) 또는 정원 마감(FULL) 상태에서만 모집 확정이 가능합니다.');
+        }
+        if (match.confirmedCount < 1) {
+          throw conflict('NO_PARTICIPANTS', '확정 참가자가 1명 이상 있어야 모집을 확정할 수 있습니다.');
+        }
+
+        const updatedMatch = repo.updateMatchStatusAndCount(matchId, {
+          status: 'CLOSED',
+          confirmedCount: match.confirmedCount,
+        });
+        repo.insertAuditLog({
+          matchId,
+          actorId: actor.id,
+          action: 'CLOSE_MATCH',
+          fromStatus: match.status,
+          toStatus: 'CLOSED',
+        });
+        return updatedMatch;
+      });
+    },
+
+    recordAttendance(actor, participationId, attendanceStatus) {
+      if (attendanceStatus !== 'ATTENDED' && attendanceStatus !== 'NO_SHOW') {
+        throw badInput('출석 결과는 ATTENDED 또는 NO_SHOW여야 합니다.');
+      }
+
+      return withTransaction(() => {
+        const participation = repo.getParticipationById(participationId);
+        if (!participation) throw notFound('참가 신청');
+
+        const match = repo.getMatchById(participation.matchId);
+        ensureHostOrAdmin(actor, match);
+
+        if (match.status !== 'CLOSED') {
+          throw conflict('INVALID_STATE', '모집 확정(CLOSED) 상태의 매치에서만 출석·노쇼를 기록할 수 있습니다.');
+        }
+        if (participation.status !== 'CONFIRMED') {
+          throw conflict('INVALID_STATE', '확정(CONFIRMED) 상태의 참가자만 출석·노쇼 처리할 수 있습니다.');
+        }
+
+        const updatedParticipation = repo.updateParticipationStatus(participation.id, attendanceStatus);
+        const markLogId = repo.insertAuditLog({
+          matchId: match.id,
+          participationId: participation.id,
+          targetUserId: participation.userId,
+          actorId: actor.id,
+          action: attendanceStatus === 'ATTENDED' ? 'MARK_ATTENDED' : 'MARK_NO_SHOW',
+          fromStatus: 'CONFIRMED',
+          toStatus: attendanceStatus,
+        });
+
+        let targetUser = repo.getUserById(participation.userId);
+        let penaltyTriggered = false;
+
+        if (attendanceStatus === 'NO_SHOW') {
+          const wasRestricted = targetUser.penaltyActive;
+          targetUser = repo.incrementNoShow(participation.userId, penaltyThreshold);
+          if (!wasRestricted && targetUser.penaltyActive) {
+            penaltyTriggered = true;
+            repo.insertAuditLog({
+              matchId: match.id,
+              participationId: participation.id,
+              targetUserId: participation.userId,
+              actorId: actor.id,
+              action: 'PENALTY_TRIGGERED',
+              fromStatus: 'ACTIVE',
+              toStatus: 'RESTRICTED',
+              reason: `노쇼 ${targetUser.noShowCount}회 누적으로 신규 매치 참가 자동 제한`,
+              causeLogId: markLogId,
+            });
+          }
+        }
+
+        return {
+          participation: updatedParticipation,
+          participant: targetUser,
+          penaltyTriggered,
+        };
+      });
+    },
+
+    completeMatch(actor, matchId, payload = {}) {
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+        ensureHostOrAdmin(actor, match);
+
+        if (match.status !== 'CLOSED') {
+          throw conflict('INVALID_STATE', '모집 확정(CLOSED) 상태의 매치만 완료 처리할 수 있습니다.');
+        }
+
+        // --- TEAM_BATTLE 완료: 스코어 & 양 팀 전적(또는 원정 노쇼 페널티) 원자적 반영 ---
+        if (match.matchType === 'TEAM_BATTLE') {
+          if (!match.homeTeamId || !match.awayTeamId) {
+            throw conflict('INVALID_STATE', '원정 팀이 확정되지 않은 팀 대결은 완료할 수 없습니다.');
+          }
+
+          const awayNoShow = Boolean(payload?.awayNoShow);
+          let scoreA;
+          let scoreB;
+          let teamPenaltyTriggered = false;
+
+          if (awayNoShow) {
+            scoreA = 3;
+            scoreB = 0;
+            repo.updateTeamRecord(match.homeTeamId, { winsDelta: 1 });
+            repo.updateTeamRecord(match.awayTeamId, { lossesDelta: 1 });
+
+            const awayBefore = repo.getTeamById(match.awayTeamId);
+            const awayAfter = repo.incrementTeamNoShow(match.awayTeamId, penaltyThreshold);
+
+            const completeLogId = repo.insertAuditLog({
+              matchId,
+              targetTeamId: match.awayTeamId,
+              actorId: actor.id,
+              action: 'COMPLETE_MATCH',
+              fromStatus: 'CLOSED',
+              toStatus: 'COMPLETED',
+              reason: `원정 팀(${awayAfter.name}) 무단 불참(노쇼) — 홈 팀 3:0 부전승`,
+            });
+
+            if (!awayBefore.penaltyActive && awayAfter.penaltyActive) {
+              teamPenaltyTriggered = true;
+              repo.insertAuditLog({
+                matchId,
+                targetTeamId: match.awayTeamId,
+                actorId: actor.id,
+                action: 'TEAM_PENALTY_TRIGGERED',
+                fromStatus: 'ACTIVE',
+                toStatus: 'RESTRICTED',
+                reason: `팀 노쇼 ${awayAfter.noShowCount}회 누적으로 대결 신청 자동 제한`,
+                causeLogId: completeLogId,
+              });
+            }
+          } else {
+            if (payload?.scoreA === undefined || payload?.scoreB === undefined) {
+              throw badInput('팀 대결 완료 시 홈/원정 스코어(scoreA, scoreB)를 입력하거나 원정 노쇼를 선택해주세요.');
+            }
+            scoreA = validateScoreValue(payload.scoreA, '홈 팀 스코어');
+            scoreB = validateScoreValue(payload.scoreB, '원정 팀 스코어');
+
+            if (scoreA > scoreB) {
+              repo.updateTeamRecord(match.homeTeamId, { winsDelta: 1 });
+              repo.updateTeamRecord(match.awayTeamId, { lossesDelta: 1 });
+            } else if (scoreA < scoreB) {
+              repo.updateTeamRecord(match.homeTeamId, { lossesDelta: 1 });
+              repo.updateTeamRecord(match.awayTeamId, { winsDelta: 1 });
+            } else {
+              repo.updateTeamRecord(match.homeTeamId, { drawsDelta: 1 });
+              repo.updateTeamRecord(match.awayTeamId, { drawsDelta: 1 });
+            }
+
+            repo.insertAuditLog({
+              matchId,
+              actorId: actor.id,
+              action: 'RECORD_SCORE',
+              fromStatus: 'CLOSED',
+              toStatus: 'COMPLETED',
+              reason: `최종 스코어 ${match.homeTeamName} ${scoreA} : ${scoreB} ${match.awayTeamName}`,
+            });
+          }
+
+          const updatedMatch = repo.updateMatchStatusAndCount(matchId, {
+            status: 'COMPLETED',
+            confirmedCount: match.confirmedCount,
+            scoreA,
+            scoreB,
+            awayNoShow,
+          });
+          return {
+            match: updatedMatch,
+            homeTeam: repo.getTeamById(match.homeTeamId),
+            awayTeam: repo.getTeamById(match.awayTeamId),
+            teamPenaltyTriggered,
+          };
+        }
+
+        // --- MERCENARY 완료 ---
+        const unchecked = repo.countUncheckedConfirmed(matchId);
+        if (unchecked > 0) {
+          throw conflict(
+            'UNCHECKED_PARTICIPANTS',
+            `아직 출석·노쇼 체크가 되지 않은 확정 참가자가 ${unchecked}명 있습니다.`
+          );
+        }
+
+        let scoreA = undefined;
+        let scoreB = undefined;
+        if (payload?.scoreA !== undefined && payload?.scoreA !== '' && payload?.scoreB !== undefined && payload?.scoreB !== '') {
+          scoreA = validateScoreValue(payload.scoreA, 'A팀 스코어');
+          scoreB = validateScoreValue(payload.scoreB, 'B팀 스코어');
+        }
+
+        repo.bulkUpdateMatchParticipations(matchId, ['WAITLISTED'], 'CANCELLED');
+
+        const updatedMatch = repo.updateMatchStatusAndCount(matchId, {
+          status: 'COMPLETED',
+          confirmedCount: match.confirmedCount,
+          scoreA,
+          scoreB,
+        });
+        repo.insertAuditLog({
+          matchId,
+          actorId: actor.id,
+          action: 'COMPLETE_MATCH',
+          fromStatus: 'CLOSED',
+          toStatus: 'COMPLETED',
+          reason: scoreA !== undefined ? `최종 스코어 RED ${scoreA} : ${scoreB} BLUE` : null,
+        });
+        return { match: updatedMatch };
+      });
+    },
+
+    cancelMatch(actor, matchId, reason) {
+      const cleanReason = validateReason(reason, '매치 취소 사유');
+
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+        ensureHostOrAdmin(actor, match);
+
+        if (match.status === 'COMPLETED' || match.status === 'CANCELLED') {
+          throw conflict('INVALID_STATE', '이미 완료되었거나 취소된 매치는 다시 취소할 수 없습니다.');
+        }
+
+        const affectedCount = repo.bulkUpdateMatchParticipations(
+          matchId,
+          ['CONFIRMED', 'WAITLISTED'],
+          'MATCH_CANCELLED'
+        );
+
+        if (match.matchType === 'TEAM_BATTLE') {
+          const pendingChallenges = repo.listPendingChallengesForMatch(matchId);
+          for (const ch of pendingChallenges) {
+            repo.updateChallengeStatus(ch.id, 'REJECTED', '매치 취소로 대결 신청이 자동 종료되었습니다.');
+          }
+        }
+
+        const updatedMatch = repo.updateMatchStatusAndCount(matchId, {
+          status: 'CANCELLED',
+          confirmedCount: 0,
+          cancelReason: cleanReason,
+        });
+
+        repo.insertAuditLog({
+          matchId,
+          actorId: actor.id,
+          action: 'CANCEL_MATCH',
+          fromStatus: match.status,
+          toStatus: 'CANCELLED',
+          reason: cleanReason,
+        });
+
+        return { match: updatedMatch, affectedParticipants: affectedCount };
+      });
+    },
+
+    resetUserPenalty(actor, targetUserId, reason) {
+      if (actor.role !== 'ADMIN') {
+        throw forbidden('FORBIDDEN', '관리자(ADMIN)만 노쇼 페널티를 해제할 수 있습니다.');
+      }
+      const cleanReason = validateReason(reason, '페널티 해제 사유');
+
+      return withTransaction(() => {
+        const user = repo.getUserById(targetUserId);
+        if (!user) throw notFound('사용자');
+        if (user.noShowCount === 0 && !user.penaltyActive) {
+          throw conflict('INVALID_STATE', '노쇼 기록이나 페널티가 없는 사용자입니다.');
+        }
+
+        const updatedUser = repo.resetPenalty(targetUserId);
+        repo.insertAuditLog({
+          targetUserId,
+          actorId: actor.id,
+          action: 'RESET_PENALTY',
+          fromStatus: user.penaltyActive ? 'RESTRICTED' : 'WARNING',
+          toStatus: 'ACTIVE',
+          reason: cleanReason,
+        });
+        return updatedUser;
+      });
+    },
+
+    // =========================================================
+    // 6. Mercenary Profiles (용병 이력서) & Scout Offers (스카우트 제안)
+    // =========================================================
+    upsertMercenaryProfile(actor, input) {
+      if (actor.role === 'ADMIN') {
+        throw forbidden('FORBIDDEN', '관리자 계정은 용병 이력서를 등록할 수 없습니다.');
+      }
+      const sport = typeof input?.sport === 'string' ? input.sport.trim().toUpperCase() : 'FUTSAL';
+      const position = typeof input?.position === 'string' ? input.position.trim().toUpperCase() : actor.position || 'ALL';
+      const skillLevel = typeof input?.skillLevel === 'string' ? input.skillLevel.trim().toUpperCase() : 'INTERMEDIATE';
+      const preferredFoot = typeof input?.preferredFoot === 'string' ? input.preferredFoot.trim().toUpperCase() : 'RIGHT';
+      const region = typeof input?.region === 'string' ? input.region.trim() : '';
+      const availableTime = typeof input?.availableTime === 'string' ? input.availableTime.trim() : '';
+      const bio = typeof input?.bio === 'string' ? input.bio.trim() : '';
+      const status = typeof input?.status === 'string' ? input.status.trim().toUpperCase() : 'OPEN';
+
+      if (!ALLOWED_SPORTS.has(sport)) throw badInput('종목은 FUTSAL, SOCCER, BASKETBALL, BADMINTON 중 하나여야 합니다.');
+      if (!isValidPositionForSport(sport, position)) {
+        throw badInput(`${sport} 종목의 포지션은 ${getCanonicalPositions(sport).join(', ')} 중 하나여야 합니다.`);
+      }
+      if (!ALLOWED_TEAM_SKILLS.has(skillLevel)) throw badInput('실력은 BEGINNER, INTERMEDIATE, ADVANCED 중 하나여야 합니다.');
+      if (!ALLOWED_FEET.has(preferredFoot)) throw badInput('주발은 RIGHT, LEFT, BOTH 중 하나여야 합니다.');
+      if (region.length < 2 || region.length > 60) throw badInput('활동 지역은 2~60자로 입력해주세요.');
+      if (availableTime.length < 2 || availableTime.length > 80) throw badInput('가능 시간대는 2~80자로 입력해주세요.');
+      if (bio.length < 10 || bio.length > 300) throw badInput('자기소개·경력은 10~300자로 입력해주세요.');
+      if (!ALLOWED_PROFILE_STATUS.has(status)) throw badInput('프로필 상태는 OPEN 또는 PAUSED여야 합니다.');
+
+      return withTransaction(() => {
+        const freshUser = repo.getUserById(actor.id);
+        if (status === 'OPEN' && freshUser.penaltyActive) {
+          throw forbidden('PENALTY_RESTRICTED', '노쇼 페널티 제한 상태에서는 용병 이력서를 공개(OPEN)할 수 없습니다.');
+        }
+
+        const before = repo.getProfileByUserId(actor.id);
+        const profile = repo.upsertProfile({
+          userId: actor.id,
+          sport,
+          position,
+          skillLevel,
+          preferredFoot,
+          region,
+          availableTime,
+          bio,
+          status,
+        });
+        repo.insertAuditLog({
+          targetUserId: actor.id,
+          actorId: actor.id,
+          action: 'UPSERT_PROFILE',
+          fromStatus: before ? before.status : null,
+          toStatus: profile.status,
+          reason: `${sport} · ${position} · ${region}`,
+        });
+        return profile;
+      });
+    },
+
+    setProfileStatus(actor, status) {
+      const cleanStatus = typeof status === 'string' ? status.trim().toUpperCase() : '';
+      if (!ALLOWED_PROFILE_STATUS.has(cleanStatus)) {
+        throw badInput('프로필 상태는 OPEN 또는 PAUSED여야 합니다.');
+      }
+      return withTransaction(() => {
+        const existing = repo.getProfileByUserId(actor.id);
+        if (!existing) throw notFound('용병 이력서');
+
+        const freshUser = repo.getUserById(actor.id);
+        if (cleanStatus === 'OPEN' && freshUser.penaltyActive) {
+          throw forbidden('PENALTY_RESTRICTED', '노쇼 페널티 제한 상태에서는 이력서를 다시 공개(OPEN)할 수 없습니다.');
+        }
+
+        const updated = repo.updateProfileStatus(actor.id, cleanStatus);
+        repo.insertAuditLog({
+          targetUserId: actor.id,
+          actorId: actor.id,
+          action: 'UPSERT_PROFILE',
+          fromStatus: existing.status,
+          toStatus: cleanStatus,
+          reason: cleanStatus === 'PAUSED' ? '용병 이력서 일시중지' : '용병 이력서 공개 전환',
+        });
+        return updated;
+      });
+    },
+
+    sendScoutOffer(actor, profileId, input) {
+      const offerType = typeof input?.offerType === 'string' ? input.offerType.trim().toUpperCase() : '';
+      if (offerType !== 'MATCH_INVITE' && offerType !== 'TEAM_INVITE') {
+        throw badInput('제안 유형은 MATCH_INVITE 또는 TEAM_INVITE여야 합니다.');
+      }
+      const cleanMessage = validateReason(input?.message, '스카우트 제안 메시지');
+
+      return withTransaction(() => {
+        const profile = repo.getProfileById(profileId);
+        if (!profile) throw notFound('용병 이력서');
+
+        if (profile.userId === actor.id) {
+          throw forbidden('SELF_SCOUT_FORBIDDEN', '본인의 용병 이력서에는 스카우트 제안을 보낼 수 없습니다.');
+        }
+        if (profile.status !== 'OPEN') {
+          throw conflict('PROFILE_PAUSED', '현재 스카우트를 일시중지(PAUSED)한 선수입니다.');
+        }
+
+        const targetUser = repo.getUserById(profile.userId);
+        if (targetUser.penaltyActive) {
+          throw conflict('TARGET_PENALTY_RESTRICTED', '노쇼 페널티로 제한된 선수에게는 스카우트 제안을 보낼 수 없습니다.');
+        }
+
+        let targetMatchId = null;
+        let targetTeamId = null;
+
+        if (offerType === 'MATCH_INVITE') {
+          const matchId = Number(input?.targetMatchId);
+          if (!Number.isInteger(matchId) || matchId <= 0) {
+            throw badInput('초대할 매치(targetMatchId)를 선택해주세요.');
+          }
+          const match = repo.getMatchById(matchId);
+          if (!match) throw notFound('매치');
+          if (match.matchType !== 'MERCENARY') {
+            throw conflict('INVALID_MATCH_TYPE', '용병 모집 매치로만 개인 스카우트 초대가 가능합니다.');
+          }
+          if (actor.role !== 'ADMIN' && (actor.role !== 'HOST' || match.hostId !== actor.id)) {
+            throw forbidden('FORBIDDEN', '해당 매치의 담당 호스트만 용병 초대를 보낼 수 있습니다.');
+          }
+          if (match.status !== 'RECRUITING') {
+            throw conflict('INVALID_STATE', '빈자리가 있는 모집 중(RECRUITING) 매치로만 초대할 수 있습니다.');
+          }
+          if (repo.findParticipationByMatchAndUser(matchId, profile.userId)) {
+            throw conflict('ALREADY_JOINED', '이미 해당 매치에 신청 이력이 있는 선수입니다.');
+          }
+          if (repo.findPendingScoutOffer({ targetUserId: profile.userId, offerType, targetMatchId: matchId })) {
+            throw conflict('DUPLICATE_OFFER', '이미 해당 매치로 대기 중인 스카우트 제안을 보냈습니다.');
+          }
+          targetMatchId = matchId;
+        } else {
+          const teamId = Number(input?.targetTeamId);
+          if (!Number.isInteger(teamId) || teamId <= 0) {
+            throw badInput('영입할 팀(targetTeamId)을 선택해주세요.');
+          }
+          const team = repo.getTeamById(teamId);
+          if (!team) throw notFound('팀');
+          if (actor.role !== 'ADMIN' && team.captainId !== actor.id) {
+            throw forbidden('FORBIDDEN', '해당 팀의 팀장(CAPTAIN)만 팀 영입 제안을 보낼 수 있습니다.');
+          }
+          if (repo.findTeamMember(teamId, profile.userId)) {
+            throw conflict('ALREADY_TEAM_MEMBER', '이미 해당 팀에 소속된 선수입니다.');
+          }
+          if (repo.findPendingScoutOffer({ targetUserId: profile.userId, offerType, targetTeamId: teamId })) {
+            throw conflict('DUPLICATE_OFFER', '이미 해당 팀으로 대기 중인 영입 제안을 보냈습니다.');
+          }
+          targetTeamId = teamId;
+        }
+
+        const offer = repo.insertScoutOffer({
+          profileId: profile.id,
+          targetUserId: profile.userId,
+          senderId: actor.id,
+          offerType,
+          targetMatchId,
+          targetTeamId,
+          message: cleanMessage,
+        });
+
+        repo.insertAuditLog({
+          matchId: targetMatchId,
+          targetUserId: profile.userId,
+          targetTeamId,
+          actorId: actor.id,
+          action: 'SEND_SCOUT_OFFER',
+          fromStatus: null,
+          toStatus: 'PENDING',
+          reason: cleanMessage,
+        });
+
+        return offer;
+      });
+    },
+
+    acceptScoutOffer(actor, offerId) {
+      return withTransaction(() => {
+        const offer = repo.getScoutOfferById(offerId);
+        if (!offer) throw notFound('스카우트 제안');
+
+        if (offer.targetUserId !== actor.id) {
+          throw forbidden('FORBIDDEN', '본인에게 도착한 스카우트 제안만 수락할 수 있습니다.');
+        }
+        if (offer.status !== 'PENDING') {
+          throw conflict('INVALID_STATE', '이미 처리된 스카우트 제안입니다.');
+        }
+
+        const freshUser = repo.getUserById(actor.id);
+        if (freshUser.penaltyActive) {
+          throw forbidden('PENALTY_RESTRICTED', '노쇼 페널티 제한 상태에서는 스카우트 제안을 수락할 수 없습니다.');
+        }
+
+        const profile = repo.getProfileById(offer.profileId);
+
+        if (offer.offerType === 'MATCH_INVITE') {
+          const match = repo.getMatchById(offer.targetMatchId);
+          if (!match) throw notFound('매치');
+          if (match.status !== 'RECRUITING' || match.confirmedCount >= match.maxPlayers) {
+            throw conflict('CAPACITY_FULL', '그사이 매치 정원이 마감되어 초대를 수락할 수 없습니다.');
+          }
+          if (repo.findParticipationByMatchAndUser(match.id, actor.id)) {
+            throw conflict('ALREADY_JOINED', '이미 해당 매치에 신청 이력이 있습니다.');
+          }
+          const overlap = repo.findOverlappingParticipation(actor.id, match.startTime, match.endTime, match.id);
+          if (overlap) {
+            throw conflict(
+              'TIME_CONFLICT',
+              `시간이 겹치는 다른 매치("${overlap.title}")가 있어 초대를 수락할 수 없습니다.`
+            );
+          }
+
+          const acceptedOffer = repo.updateScoutOfferStatus(offer.id, 'ACCEPTED');
+          const acceptLogId = repo.insertAuditLog({
+            matchId: match.id,
+            targetUserId: actor.id,
+            actorId: actor.id,
+            action: 'ACCEPT_SCOUT_OFFER',
+            fromStatus: 'PENDING',
+            toStatus: 'ACCEPTED',
+            reason: '스카우트 매치 초대 수락',
+          });
+
+          const preferredPos = profile && isValidPositionForSport(match.sport, profile.position)
+            ? profile.position
+            : isValidPositionForSport(match.sport, actor.position)
+              ? actor.position
+              : 'ALL';
+          const participation = repo.insertParticipation({
+            matchId: match.id,
+            userId: actor.id,
+            position: preferredPos,
+            status: 'CONFIRMED',
+          });
+          const nextCount = match.confirmedCount + 1;
+          const nextMatchStatus = nextCount >= match.maxPlayers ? 'FULL' : 'RECRUITING';
+          const updatedMatch = repo.updateMatchStatusAndCount(match.id, {
+            status: nextMatchStatus,
+            confirmedCount: nextCount,
+          });
+
+          repo.insertAuditLog({
+            matchId: match.id,
+            participationId: participation.id,
+            targetUserId: actor.id,
+            actorId: actor.id,
+            action: 'JOIN_CONFIRMED',
+            fromStatus: null,
+            toStatus: 'CONFIRMED',
+            reason: '스카우트 초대 수락으로 자동 확정',
+            causeLogId: acceptLogId,
+          });
+
+          return { offer: acceptedOffer, participation, match: updatedMatch };
+        }
+
+        // TEAM_INVITE 수락 -> 팀 멤버 자동 합류 (단일 트랜잭션)
+        const team = repo.getTeamById(offer.targetTeamId);
+        if (!team) throw notFound('팀');
+        if (repo.findTeamMember(team.id, actor.id)) {
+          throw conflict('ALREADY_TEAM_MEMBER', '이미 해당 팀에 소속되어 있습니다.');
+        }
+
+        const acceptedOffer = repo.updateScoutOfferStatus(offer.id, 'ACCEPTED');
+        repo.insertTeamMember(team.id, actor.id, 'MEMBER');
+        repo.insertAuditLog({
+          targetUserId: actor.id,
+          targetTeamId: team.id,
+          actorId: actor.id,
+          action: 'ACCEPT_SCOUT_OFFER',
+          fromStatus: 'PENDING',
+          toStatus: 'ACCEPTED',
+          reason: `팀 "${team.name}" 영입 제안 수락 및 합류`,
+        });
+
+        return { offer: acceptedOffer, team: repo.getTeamById(team.id) };
+      });
+    },
+
+    declineScoutOffer(actor, offerId) {
+      return withTransaction(() => {
+        const offer = repo.getScoutOfferById(offerId);
+        if (!offer) throw notFound('스카우트 제안');
+        if (offer.targetUserId !== actor.id) {
+          throw forbidden('FORBIDDEN', '본인에게 도착한 제안만 거절할 수 있습니다.');
+        }
+        if (offer.status !== 'PENDING') {
+          throw conflict('INVALID_STATE', '이미 처리된 스카우트 제안입니다.');
+        }
+
+        const declined = repo.updateScoutOfferStatus(offer.id, 'DECLINED');
+        repo.insertAuditLog({
+          matchId: offer.targetMatchId,
+          targetUserId: actor.id,
+          targetTeamId: offer.targetTeamId,
+          actorId: actor.id,
+          action: 'DECLINE_SCOUT_OFFER',
+          fromStatus: 'PENDING',
+          toStatus: 'DECLINED',
+        });
+        return declined;
+      });
+    },
+
+    cancelScoutOffer(actor, offerId) {
+      return withTransaction(() => {
+        const offer = repo.getScoutOfferById(offerId);
+        if (!offer) throw notFound('스카우트 제안');
+        if (offer.senderId !== actor.id && actor.role !== 'ADMIN') {
+          throw forbidden('FORBIDDEN', '제안을 보낸 본인만 철회할 수 있습니다.');
+        }
+        if (offer.status !== 'PENDING') {
+          throw conflict('INVALID_STATE', '대기(PENDING) 중인 제안만 철회할 수 있습니다.');
+        }
+
+        const cancelled = repo.updateScoutOfferStatus(offer.id, 'CANCELLED');
+        repo.insertAuditLog({
+          matchId: offer.targetMatchId,
+          targetUserId: offer.targetUserId,
+          targetTeamId: offer.targetTeamId,
+          actorId: actor.id,
+          action: 'CANCEL_SCOUT_OFFER',
+          fromStatus: 'PENDING',
+          toStatus: 'CANCELLED',
+        });
+        return cancelled;
+      });
+    },
+  };
+}

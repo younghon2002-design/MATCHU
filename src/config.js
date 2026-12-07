@@ -1,0 +1,41 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+function loadEnvFile() {
+  const envPath = resolve(rootDir, '.env');
+  if (!existsSync(envPath)) return;
+  const content = readFileSync(envPath, 'utf8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIndex = line.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    let value = line.slice(eqIndex + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (process.env[key] === undefined) {
+      process.env[key] = value;
+    }
+  }
+}
+
+loadEnvFile();
+
+export const config = {
+  rootDir,
+  port: Number(process.env.PORT || 3000),
+  host: process.env.HOST || '0.0.0.0',
+  jwtSecret: process.env.JWT_SECRET || randomBytes(32).toString('hex'),
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '4h',
+  dbPath: process.env.DB_PATH
+    ? resolve(rootDir, process.env.DB_PATH)
+    : resolve(rootDir, 'data/matchup.sqlite'),
+  corsOrigin: process.env.CORS_ORIGIN || '',
+  penaltyThreshold: 2,
+};

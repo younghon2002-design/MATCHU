@@ -1,0 +1,431 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { randomBytes, scryptSync } from 'node:crypto';
+import { config } from './config.js';
+
+export function hashPassword(password) {
+  const salt = randomBytes(16).toString('hex');
+  const passwordHash = scryptSync(password, salt, 64).toString('hex');
+  return { salt, passwordHash };
+}
+
+export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
+  if (dbPath !== ':memory:') {
+    mkdirSync(dirname(resolve(dbPath)), { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('PLAYER', 'HOST', 'ADMIN')),
+      position TEXT NOT NULL DEFAULT 'ALL' CHECK(position IN ('ALL','PIVO','ALA','FIXO','GK','FW','MF','DF','PG','SG','SF','PF','C','FRONT','BACK','SINGLES')),
+      no_show_count INTEGER NOT NULL DEFAULT 0 CHECK(no_show_count >= 0),
+      penalty_active INTEGER NOT NULL DEFAULT 0 CHECK(penalty_active IN (0, 1)),
+      salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS teams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      sport TEXT NOT NULL CHECK(sport IN ('FUTSAL', 'SOCCER', 'BASKETBALL', 'BADMINTON')),
+      skill_level TEXT NOT NULL DEFAULT 'INTERMEDIATE' CHECK(skill_level IN ('BEGINNER', 'INTERMEDIATE', 'ADVANCED')),
+      color TEXT NOT NULL DEFAULT '#10b981',
+      description TEXT NOT NULL DEFAULT '',
+      captain_id INTEGER NOT NULL REFERENCES users(id),
+      wins INTEGER NOT NULL DEFAULT 0 CHECK(wins >= 0),
+      draws INTEGER NOT NULL DEFAULT 0 CHECK(draws >= 0),
+      losses INTEGER NOT NULL DEFAULT 0 CHECK(losses >= 0),
+      no_show_count INTEGER NOT NULL DEFAULT 0 CHECK(no_show_count >= 0),
+      penalty_active INTEGER NOT NULL DEFAULT 0 CHECK(penalty_active IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS team_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL REFERENCES teams(id),
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      role TEXT NOT NULL DEFAULT 'MEMBER' CHECK(role IN ('CAPTAIN', 'MEMBER')),
+      joined_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      UNIQUE(team_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS matches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      host_id INTEGER NOT NULL REFERENCES users(id),
+      match_type TEXT NOT NULL DEFAULT 'MERCENARY' CHECK(match_type IN ('MERCENARY', 'TEAM_BATTLE')),
+      skill_level TEXT NOT NULL DEFAULT 'ANY' CHECK(skill_level IN ('ANY', 'BEGINNER', 'INTERMEDIATE', 'ADVANCED')),
+      home_team_id INTEGER REFERENCES teams(id),
+      away_team_id INTEGER REFERENCES teams(id),
+      title TEXT NOT NULL,
+      sport TEXT NOT NULL CHECK(sport IN ('FUTSAL', 'SOCCER', 'BASKETBALL', 'BADMINTON')),
+      location TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      fee INTEGER NOT NULL DEFAULT 0 CHECK(fee >= 0),
+      max_players INTEGER NOT NULL CHECK(max_players >= 2 AND max_players <= 30),
+      confirmed_count INTEGER NOT NULL DEFAULT 0 CHECK(confirmed_count >= 0),
+      status TEXT NOT NULL DEFAULT 'RECRUITING' CHECK(status IN ('RECRUITING', 'FULL', 'CLOSED', 'COMPLETED', 'CANCELLED')),
+      score_a INTEGER CHECK(score_a IS NULL OR score_a >= 0),
+      score_b INTEGER CHECK(score_b IS NULL OR score_b >= 0),
+      away_no_show INTEGER NOT NULL DEFAULT 0 CHECK(away_no_show IN (0, 1)),
+      cancel_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      CHECK(end_time > start_time),
+      CHECK(confirmed_count <= max_players)
+    );
+
+    CREATE TABLE IF NOT EXISTS participations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id INTEGER NOT NULL REFERENCES matches(id),
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      position TEXT NOT NULL DEFAULT 'ALL' CHECK(position IN ('ALL','PIVO','ALA','FIXO','GK','FW','MF','DF','PG','SG','SF','PF','C','FRONT','BACK','SINGLES')),
+      team TEXT CHECK(team IS NULL OR team IN ('A', 'B')),
+      party_code TEXT,
+      status TEXT NOT NULL CHECK(status IN ('CONFIRMED', 'WAITLISTED', 'CANCELLED', 'ATTENDED', 'NO_SHOW', 'MATCH_CANCELLED')),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      UNIQUE(match_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS match_challenges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id INTEGER NOT NULL REFERENCES matches(id),
+      challenger_team_id INTEGER NOT NULL REFERENCES teams(id),
+      requester_id INTEGER NOT NULL REFERENCES users(id),
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'ACCEPTED', 'REJECTED', 'WITHDRAWN')),
+      reject_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      UNIQUE(match_id, challenger_team_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS mercenary_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+      sport TEXT NOT NULL CHECK(sport IN ('FUTSAL', 'SOCCER', 'BASKETBALL', 'BADMINTON')),
+      position TEXT NOT NULL DEFAULT 'ALL' CHECK(position IN ('ALL','PIVO','ALA','FIXO','GK','FW','MF','DF','PG','SG','SF','PF','C','FRONT','BACK','SINGLES')),
+      skill_level TEXT NOT NULL DEFAULT 'INTERMEDIATE' CHECK(skill_level IN ('BEGINNER', 'INTERMEDIATE', 'ADVANCED')),
+      preferred_foot TEXT NOT NULL DEFAULT 'RIGHT' CHECK(preferred_foot IN ('RIGHT', 'LEFT', 'BOTH')),
+      region TEXT NOT NULL,
+      available_time TEXT NOT NULL,
+      bio TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'PAUSED')),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS scout_offers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id INTEGER NOT NULL REFERENCES mercenary_profiles(id),
+      target_user_id INTEGER NOT NULL REFERENCES users(id),
+      sender_id INTEGER NOT NULL REFERENCES users(id),
+      offer_type TEXT NOT NULL CHECK(offer_type IN ('MATCH_INVITE', 'TEAM_INVITE')),
+      target_match_id INTEGER REFERENCES matches(id),
+      target_team_id INTEGER REFERENCES teams(id),
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'CANCELLED')),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS match_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id INTEGER REFERENCES matches(id),
+      participation_id INTEGER REFERENCES participations(id),
+      target_user_id INTEGER REFERENCES users(id),
+      target_team_id INTEGER REFERENCES teams(id),
+      actor_id INTEGER NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL CHECK(action IN (
+        'CREATE_MATCH', 'UPDATE_MATCH', 'CLOSE_MATCH', 'COMPLETE_MATCH', 'CANCEL_MATCH',
+        'JOIN_CONFIRMED', 'JOIN_WAITLISTED', 'CANCEL_PARTICIPATION', 'AUTO_PROMOTE',
+        'MARK_ATTENDED', 'MARK_NO_SHOW', 'PENALTY_TRIGGERED', 'RESET_PENALTY',
+        'ASSIGN_TEAMS', 'SWAP_TEAM', 'RECORD_SCORE',
+        'CREATE_TEAM', 'SEND_CHALLENGE', 'WITHDRAW_CHALLENGE',
+        'ACCEPT_CHALLENGE', 'REJECT_CHALLENGE', 'AUTO_REJECT_CHALLENGE',
+        'TEAM_PENALTY_TRIGGERED', 'RESET_TEAM_PENALTY',
+        'UPSERT_PROFILE', 'SEND_SCOUT_OFFER', 'ACCEPT_SCOUT_OFFER', 'DECLINE_SCOUT_OFFER', 'CANCEL_SCOUT_OFFER'
+      )),
+      from_status TEXT,
+      to_status TEXT,
+      reason TEXT,
+      cause_log_id INTEGER REFERENCES match_audit_logs(id),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_matches_status_start ON matches(status, start_time);
+    CREATE INDEX IF NOT EXISTS idx_matches_type_status ON matches(match_type, status);
+    CREATE INDEX IF NOT EXISTS idx_participations_match_status ON participations(match_id, status, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_participations_user_status ON participations(user_id, status);
+    CREATE INDEX IF NOT EXISTS idx_challenges_match_status ON match_challenges(match_id, status, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members(user_id);
+    CREATE INDEX IF NOT EXISTS idx_profiles_status_sport ON mercenary_profiles(status, sport);
+    CREATE INDEX IF NOT EXISTS idx_scout_offers_target ON scout_offers(target_user_id, status);
+    CREATE INDEX IF NOT EXISTS idx_audit_match ON match_audit_logs(match_id, id);
+  `);
+
+  if (seed && db.prepare('SELECT COUNT(*) AS n FROM users').get().n === 0) {
+    seedInitialData(db);
+  }
+  return db;
+}
+
+export function seedInitialData(db) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const insertUser = db.prepare(`
+      INSERT INTO users (username, name, role, position, no_show_count, penalty_active, salt, password_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const demoUsers = [
+      ['host1', '김민수 (호스트)', 'HOST', 'MF', 0, 0, 'MatchUp123!'],
+      ['host2', '박지훈 (호스트)', 'HOST', 'DF', 0, 0, 'MatchUp123!'],
+      ['player1', '이서연', 'PLAYER', 'FW', 0, 0, 'MatchUp123!'],
+      ['player2', '정우성', 'PLAYER', 'MF', 0, 0, 'MatchUp123!'],
+      ['player3', '최하늘', 'PLAYER', 'GK', 1, 0, 'MatchUp123!'],
+      ['player4', '강도윤 (페널티)', 'PLAYER', 'DF', 2, 1, 'MatchUp123!'],
+      ['admin1', '운영관리자', 'ADMIN', 'ALL', 0, 0, 'Admin1234!'],
+    ];
+
+    const userIds = {};
+    for (const [username, name, role, position, noShowCount, penaltyActive, password] of demoUsers) {
+      const { salt, passwordHash } = hashPassword(password);
+      const res = insertUser.run(username, name, role, position, noShowCount, penaltyActive, salt, passwordHash);
+      userIds[username] = Number(res.lastInsertRowid);
+    }
+
+    const insertTeam = db.prepare(`
+      INSERT INTO teams (name, sport, skill_level, color, description, captain_id, wins, draws, losses, no_show_count, penalty_active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertMember = db.prepare(`
+      INSERT INTO team_members (team_id, user_id, role)
+      VALUES (?, ?, ?)
+    `);
+
+    const t1 = Number(insertTeam.run(
+      '전북대 불꽃 FC', 'FUTSAL', 'INTERMEDIATE', '#f43f5e',
+      '매주 수·금 야간 풋살을 즐기는 전북대 공대 기반 풋살 크루입니다.',
+      userIds.host1, 4, 1, 1, 0, 0
+    ).lastInsertRowid);
+    insertMember.run(t1, userIds.host1, 'CAPTAIN');
+    insertMember.run(t1, userIds.player1, 'MEMBER');
+    insertMember.run(t1, userIds.player2, 'MEMBER');
+
+    const t2 = Number(insertTeam.run(
+      '덕진 유나이티드', 'FUTSAL', 'INTERMEDIATE', '#3b82f6',
+      '탄탄한 수비와 패스 플레이 중심의 매너 풋살팀입니다. 친선 대결 환영!',
+      userIds.host2, 3, 2, 1, 0, 0
+    ).lastInsertRowid);
+    insertMember.run(t2, userIds.host2, 'CAPTAIN');
+    insertMember.run(t2, userIds.player3, 'MEMBER');
+
+    const t3 = Number(insertTeam.run(
+      '캠퍼스 스트라이커즈', 'FUTSAL', 'BEGINNER', '#10b981',
+      '입문자·초급자 중심으로 즐겁게 뛰는 신생 동아리 팀입니다.',
+      userIds.player1, 2, 0, 2, 0, 0
+    ).lastInsertRowid);
+    insertMember.run(t3, userIds.player1, 'CAPTAIN');
+    insertMember.run(t3, userIds.player2, 'MEMBER');
+
+    const t4 = Number(insertTeam.run(
+      '고스트 일레븐 (페널티)', 'FUTSAL', 'BEGINNER', '#f59e0b',
+      '무단 불참 2회 누적으로 대결 신청이 제한된 테스트용 팀입니다.',
+      userIds.player4, 0, 0, 2, 2, 1
+    ).lastInsertRowid);
+    insertMember.run(t4, userIds.player4, 'CAPTAIN');
+
+    const insertMatch = db.prepare(`
+      INSERT INTO matches (
+        host_id, match_type, skill_level, home_team_id, away_team_id,
+        title, sport, location, description, start_time, end_time,
+        fee, max_players, confirmed_count, status
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertParticipation = db.prepare(`
+      INSERT INTO participations (match_id, user_id, position, team, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const insertChallenge = db.prepare(`
+      INSERT INTO match_challenges (match_id, challenger_team_id, requester_id, message, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const insertLog = db.prepare(`
+      INSERT INTO match_audit_logs (match_id, participation_id, target_user_id, target_team_id, actor_id, action, from_status, to_status, reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    // 1. 용병 매치 (FULL) + 대기자 1명 (취소 → FIFO 자동 승급 시연)
+    const m1 = Number(insertMatch.run(
+      userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
+      '전북대 대운동장 5vs5 야간 풋살',
+      'FUTSAL',
+      '전북대 대운동장 인조잔디 A구장',
+      '초중급 환영! 풋살화 필수 착용, 조끼와 공은 호스트가 준비합니다.',
+      '2026-12-20T19:00',
+      '2026-12-20T21:00',
+      5000, 2, 2, 'FULL'
+    ).lastInsertRowid);
+    insertLog.run(m1, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+
+    const p1 = Number(insertParticipation.run(m1, userIds.player1, 'PIVO', 'A', 'CONFIRMED', '2026-12-06T10:00:00.000Z').lastInsertRowid);
+    insertLog.run(m1, p1, userIds.player1, null, userIds.player1, 'JOIN_CONFIRMED', null, 'CONFIRMED', null);
+
+    const p2 = Number(insertParticipation.run(m1, userIds.player2, 'ALA', 'B', 'CONFIRMED', '2026-12-06T10:05:00.000Z').lastInsertRowid);
+    insertLog.run(m1, p2, userIds.player2, null, userIds.player2, 'JOIN_CONFIRMED', null, 'CONFIRMED', null);
+
+    const p3 = Number(insertParticipation.run(m1, userIds.player3, 'GK', null, 'WAITLISTED', '2026-12-06T10:10:00.000Z').lastInsertRowid);
+    insertLog.run(m1, p3, userIds.player3, null, userIds.player3, 'JOIN_WAITLISTED', null, 'WAITLISTED', null);
+
+    // 2. m1과 시간 겹치는 용병 매치 (TIME_CONFLICT 시연)
+    const m2 = Number(insertMatch.run(
+      userIds.host2, 'MERCENARY', 'ANY', null, null,
+      '덕진공원 실내 풋살파크 6vs6 매치',
+      'FUTSAL',
+      '덕진 풋살파크 실내 2구장',
+      '매너 게임 지향! 비가 와도 진행하는 실내 구장입니다.',
+      '2026-12-20T20:00',
+      '2026-12-20T22:00',
+      8000, 4, 0, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m2, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+
+    // 3. 모집 중 용병 농구 매치
+    const m3 = Number(insertMatch.run(
+      userIds.host2, 'MERCENARY', 'BEGINNER', null, null,
+      '주말 오전 3vs3 반코트 농구 용병 모집',
+      'BASKETBALL',
+      '전북대 체육관 야외 농구코트',
+      '가볍게 땀 빼실 분 구합니다. 초보자도 부담 없이 신청하세요.',
+      '2026-12-21T10:00',
+      '2026-12-21T12:00',
+      3000, 6, 1, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m3, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+
+    const p4 = Number(insertParticipation.run(m3, userIds.player2, 'PG', 'A', 'CONFIRMED', '2026-12-06T11:00:00.000Z').lastInsertRowid);
+    insertLog.run(m3, p4, userIds.player2, null, userIds.player2, 'JOIN_CONFIRMED', null, 'CONFIRMED', null);
+
+    // 4. CLOSED 용병 매치 (호스트 출석/노쇼 & 팀 배정 & 스코어 시연)
+    const m4 = Number(insertMatch.run(
+      userIds.host1, 'MERCENARY', 'ANY', null, null,
+      '화요일 퇴근 후 배드민턴 복식 친선전',
+      'BADMINTON',
+      '덕진 실내 배드민턴장 3코트',
+      '셔틀콕 공동 부담, 경기 직후 호스트 출석 체크 진행합니다.',
+      '2026-12-19T19:00',
+      '2026-12-19T21:00',
+      4000, 4, 2, 'CLOSED'
+    ).lastInsertRowid);
+    insertLog.run(m4, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+
+    const p5 = Number(insertParticipation.run(m4, userIds.player1, 'FRONT', 'A', 'CONFIRMED', '2026-12-05T14:00:00.000Z').lastInsertRowid);
+    insertLog.run(m4, p5, userIds.player1, null, userIds.player1, 'JOIN_CONFIRMED', null, 'CONFIRMED', null);
+
+    const p6 = Number(insertParticipation.run(m4, userIds.player3, 'BACK', 'B', 'CONFIRMED', '2026-12-05T14:30:00.000Z').lastInsertRowid);
+    insertLog.run(m4, p6, userIds.player3, null, userIds.player3, 'JOIN_CONFIRMED', null, 'CONFIRMED', null);
+    insertLog.run(m4, null, null, null, userIds.host1, 'CLOSE_MATCH', 'RECRUITING', 'CLOSED', '경기 시작 전 모집 마감 확정');
+
+    // 5. 팀 대결 매치 (RECRUITING) — 도전 팀 2개(덕진 유나이티드, 캠퍼스 스트라이커즈) 대기 중!
+    const m5 = Number(insertMatch.run(
+      userIds.host1, 'TEAM_BATTLE', 'INTERMEDIATE', t1, null,
+      '[팀 대결] 전북대 불꽃 FC 5vs5 친선전 도전자 모집',
+      'FUTSAL',
+      '전주 혁신도시 풋살아레나 1구장',
+      '매너 좋은 5vs5 팀 대결 상대 찾습니다! 구장비 반반(팀당 25,000원), 유니폼 RED 착용합니다.',
+      '2026-12-23T19:00',
+      '2026-12-23T21:00',
+      25000, 10, 0, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m5, null, null, t1, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 상대 모집 개설');
+
+    insertChallenge.run(
+      m5, t2, userIds.host2,
+      '덕진 유나이티드입니다! 5명 전원 참석 가능하며 깔끔한 매너 경기 자신 있습니다.',
+      'PENDING', '2026-12-06T12:00:00.000Z'
+    );
+    insertLog.run(m5, null, null, t2, userIds.host2, 'SEND_CHALLENGE', null, 'PENDING', '덕진 유나이티드 대결 신청');
+
+    insertChallenge.run(
+      m5, t3, userIds.player1,
+      '캠퍼스 스트라이커즈 도전합니다! 초중급이지만 열정 가득하게 뛰겠습니다.',
+      'PENDING', '2026-12-06T12:15:00.000Z'
+    );
+    insertLog.run(m5, null, null, t3, userIds.player1, 'SEND_CHALLENGE', null, 'PENDING', '캠퍼스 스트라이커즈 대결 신청');
+
+    // 6. 팀 대결 매치 (CLOSED, 대결 성사 완료) — 스코어 입력 & 전적 반영 시연용!
+    const m6 = Number(insertMatch.run(
+      userIds.host2, 'TEAM_BATTLE', 'INTERMEDIATE', t2, t3,
+      '[대결 성사] 덕진 유나이티드 vs 캠퍼스 스트라이커즈',
+      'FUTSAL',
+      '덕진 풋살파크 실내 1구장',
+      '수락 완료된 팀 대결입니다. 경기 종료 후 호스트가 최종 스코어를 입력하면 양 팀 전적에 자동 반영됩니다.',
+      '2026-12-22T20:00',
+      '2026-12-22T22:00',
+      20000, 10, 0, 'CLOSED'
+    ).lastInsertRowid);
+    insertLog.run(m6, null, null, t2, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 매치 개설');
+    insertChallenge.run(
+      m6, t3, userIds.player1,
+      '실내 구장 친선전 신청합니다!',
+      'ACCEPTED', '2026-12-06T13:00:00.000Z'
+    );
+    insertLog.run(m6, null, null, t3, userIds.host2, 'ACCEPT_CHALLENGE', 'RECRUITING', 'CLOSED', '캠퍼스 스트라이커즈 대결 수락');
+
+    // FA 용병 이력서 시드 데이터 3건 + 초기 스카우트 제안 1건
+    const insertProfile = db.prepare(`
+      INSERT INTO mercenary_profiles (user_id, sport, position, skill_level, preferred_foot, region, available_time, bio, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertOffer = db.prepare(`
+      INSERT INTO scout_offers (profile_id, target_user_id, sender_id, offer_type, target_match_id, target_team_id, message, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const prof1 = Number(insertProfile.run(
+      userIds.player1, 'FUTSAL', 'PIVO', 'INTERMEDIATE', 'RIGHT',
+      '전북대 · 덕진구', '평일 야간 19:00~22:00 / 주말 오후',
+      '활동량 많고 전방 압박·피보 연계 플레이 좋아합니다. 시간 엄수 100%, 매너 경기 자신 있습니다.',
+      'OPEN'
+    ).lastInsertRowid);
+
+    insertProfile.run(
+      userIds.player2, 'BASKETBALL', 'PG', 'INTERMEDIATE', 'BOTH',
+      '전주 혁신도시 · 만성동', '주말 오전 09:00~13:00',
+      '농구 포인트가드 및 경기 조율, 패스 위주 팀플레이 선호합니다. 3vs3 반코트·풀코트 모두 환영!',
+      'OPEN'
+    );
+
+    insertProfile.run(
+      userIds.player3, 'FUTSAL', 'GK', 'ADVANCED', 'RIGHT',
+      '전북대 · 효자동', '평일 저녁 18:30~23:00',
+      '대학 동아리 주전 골키퍼 경력 3년! 안정적인 빌드업과 선방 가능합니다. 골키퍼 급구 매치 환영합니다.',
+      'OPEN'
+    );
+
+    insertOffer.run(
+      prof1, userIds.player1, userIds.host2, 'TEAM_INVITE', null, t2,
+      '덕진 유나이티드 팀장입니다! 공격수 보강 중인데 저희 팀에 합류해보실 의향 있으신가요?',
+      'PENDING'
+    );
+    insertLog.run(null, null, userIds.player1, t2, userIds.host2, 'SEND_SCOUT_OFFER', null, 'PENDING', '덕진 유나이티드 팀 영입 제안');
+
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
+}

@@ -1,0 +1,373 @@
+import express from 'express';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { config } from './config.js';
+import { createAuth } from './auth.js';
+import { createRepository } from './repository.js';
+import { createMatchService } from './match-service.js';
+import { AppError, badInput, forbidden, notFound } from './errors.js';
+
+const require = createRequire(import.meta.url);
+const swaggerDistDir = dirname(require.resolve('swagger-ui-dist/swagger-ui.css'));
+const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const publicDir = resolve(rootDir, 'public');
+const openapiPath = resolve(rootDir, 'src/openapi.json');
+
+function parsePositiveInt(value, label = 'ID') {
+  if (!/^\d+$/.test(String(value))) {
+    throw badInput(`${label}는 양의 정수여야 합니다.`);
+  }
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    throw badInput(`${label}가 유효 범위를 벗어났습니다.`);
+  }
+  return n;
+}
+
+export function createApp(db, options = {}) {
+  const jwtSecret = options.jwtSecret ?? config.jwtSecret;
+  const jwtExpiresIn = options.jwtExpiresIn ?? config.jwtExpiresIn;
+  const penaltyThreshold = options.penaltyThreshold ?? config.penaltyThreshold;
+
+  const auth = createAuth(db, { jwtSecret, jwtExpiresIn });
+  const repo = createRepository(db);
+  const service = createMatchService(repo, { penaltyThreshold });
+
+  const app = express();
+  app.disable('x-powered-by');
+
+  if (config.corsOrigin) {
+    const allowedOrigins = config.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean);
+    app.use((req, res, next) => {
+      const origin = req.get('Origin');
+      if (origin && (allowedOrigins.includes('*') || allowedOrigins.includes(origin))) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      }
+      if (req.method === 'OPTIONS') return res.status(204).end();
+      return next();
+    });
+  }
+
+  app.use(express.json({ limit: '100kb' }));
+
+  // Health check
+  app.get('/api/health', (req, res) => {
+    res.json({ ok: true, service: 'MatchU', version: '2.2.0', timestamp: new Date().toISOString() });
+  });
+
+  // OpenAPI JSON & Swagger UI
+  app.get('/api/openapi.json', (req, res) => {
+    res.type('application/json').send(readFileSync(openapiPath, 'utf8'));
+  });
+  app.use('/api-docs/assets', express.static(swaggerDistDir));
+  app.get('/api-docs', (req, res) => {
+    res.type('text/html').send(`<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>MatchU API Docs (Swagger UI)</title>
+  <link rel="stylesheet" href="/api-docs/assets/swagger-ui.css" />
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="/api-docs/assets/swagger-ui-bundle.js"></script>
+  <script>
+    window.ui = SwaggerUIBundle({ url: '/api/openapi.json', dom_id: '#swagger-ui' });
+  </script>
+</body>
+</html>`);
+  });
+
+  // Auth routes
+  app.post('/api/auth/register', (req, res) => {
+    res.status(201).json(auth.register(req.body));
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    res.status(200).json(auth.login(req.body));
+  });
+
+  app.get('/api/me', auth.requireAuth, (req, res) => {
+    const myTeams = repo.listUserTeams(req.user.id);
+    const myProfile = repo.getProfileByUserId(req.user.id);
+    const pendingOffersCount = repo
+      .listReceivedScoutOffers(req.user.id)
+      .filter((o) => o.status === 'PENDING').length;
+    res.json({ user: req.user, myTeams, myProfile, pendingOffersCount });
+  });
+
+  // Admin: users & penalty
+  app.get('/api/users', auth.requireAuth, (req, res) => {
+    if (req.user.role !== 'ADMIN') {
+      throw forbidden('FORBIDDEN', '관리자(ADMIN)만 전체 사용자 목록을 조회할 수 있습니다.');
+    }
+    res.json({ users: repo.listUsers() });
+  });
+
+  app.post('/api/users/:id/reset-penalty', auth.requireAuth, (req, res) => {
+    const userId = parsePositiveInt(req.params.id, '사용자 ID');
+    res.json({ user: service.resetUserPenalty(req.user, userId, req.body?.reason) });
+  });
+
+  // Teams & Leaderboard
+  app.get('/api/teams', auth.optionalAuth, (req, res) => {
+    const sport = typeof req.query.sport === 'string' && req.query.sport.trim() ? req.query.sport.trim().toUpperCase() : undefined;
+    const teams = repo.listTeams({ sport });
+    const myTeamIds = req.user ? new Set(repo.listUserTeams(req.user.id).map((t) => t.id)) : new Set();
+    res.json({
+      teams: teams.map((t) => ({
+        ...t,
+        isMember: myTeamIds.has(t.id),
+        isCaptain: req.user ? t.captainId === req.user.id : false,
+      })),
+    });
+  });
+
+  app.get('/api/teams/:id', auth.optionalAuth, (req, res) => {
+    const teamId = parsePositiveInt(req.params.id, '팀 ID');
+    const team = repo.getTeamById(teamId);
+    if (!team) throw notFound('팀');
+    const members = repo.listTeamMembers(teamId);
+    res.json({ team, members });
+  });
+
+  app.post('/api/teams', auth.requireAuth, (req, res) => {
+    const team = service.createTeam(req.user, req.body);
+    res.status(201).location(`/api/teams/${team.id}`).json({ team });
+  });
+
+  app.post('/api/teams/:id/join', auth.requireAuth, (req, res) => {
+    const teamId = parsePositiveInt(req.params.id, '팀 ID');
+    res.status(201).json(service.joinTeam(req.user, teamId));
+  });
+
+  app.post('/api/teams/:id/leave', auth.requireAuth, (req, res) => {
+    const teamId = parsePositiveInt(req.params.id, '팀 ID');
+    res.json(service.leaveTeam(req.user, teamId));
+  });
+
+  app.post('/api/teams/:id/reset-penalty', auth.requireAuth, (req, res) => {
+    const teamId = parsePositiveInt(req.params.id, '팀 ID');
+    res.json({ team: service.resetTeamPenalty(req.user, teamId, req.body?.reason) });
+  });
+
+  // Matches: list & detail
+  app.get('/api/matches', auth.optionalAuth, (req, res) => {
+    const sport = typeof req.query.sport === 'string' && req.query.sport.trim() ? req.query.sport.trim().toUpperCase() : undefined;
+    const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim().toUpperCase() : undefined;
+    const matchType = typeof req.query.matchType === 'string' && req.query.matchType.trim() ? req.query.matchType.trim().toUpperCase() : undefined;
+    const search = typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : undefined;
+    const mine = req.query.mine === 'true';
+
+    let hostId;
+    if (mine) {
+      if (!req.user) throw forbidden('FORBIDDEN', '내 매치 조회는 로그인이 필요합니다.');
+      hostId = req.user.id;
+    }
+
+    const matches = repo.listMatches({ sport, status, matchType, search, hostId });
+    res.json({ matches });
+  });
+
+  app.get('/api/matches/:id', auth.optionalAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    const match = repo.getMatchById(matchId);
+    if (!match) throw notFound('매치');
+
+    const participations = repo.listParticipationsByMatch(matchId);
+    const challenges = match.matchType === 'TEAM_BATTLE' ? repo.listChallengesByMatch(matchId) : [];
+    const homeTeamMembers = match.homeTeamId ? repo.listTeamMembers(match.homeTeamId) : [];
+    const awayTeamMembers = match.awayTeamId ? repo.listTeamMembers(match.awayTeamId) : [];
+    const logs = repo.listAuditLogsByMatch(matchId);
+    const myParticipation = req.user
+      ? participations.find((p) => p.userId === req.user.id) || null
+      : null;
+
+    res.json({
+      match,
+      participations,
+      challenges,
+      homeTeamMembers,
+      awayTeamMembers,
+      myParticipation,
+      logs,
+    });
+  });
+
+  app.post('/api/matches', auth.requireAuth, (req, res) => {
+    const match = service.createMatch(req.user, req.body);
+    res.status(201).location(`/api/matches/${match.id}`).json({ match });
+  });
+
+  app.patch('/api/matches/:id', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    res.json(service.updateMatch(req.user, matchId, req.body));
+  });
+
+  app.post('/api/matches/:id/assign-teams', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    res.json(service.assignTeams(req.user, matchId));
+  });
+
+  app.post('/api/matches/:id/close', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    res.json({ match: service.closeMatch(req.user, matchId) });
+  });
+
+  app.post('/api/matches/:id/complete', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    res.json(service.completeMatch(req.user, matchId, req.body || {}));
+  });
+
+  app.post('/api/matches/:id/cancel', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    res.json(service.cancelMatch(req.user, matchId, req.body?.reason));
+  });
+
+  // Mercenary Participations
+  app.post('/api/matches/:id/participations', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    const result = service.joinMatch(req.user, matchId, req.body || {});
+    res.status(201).location(`/api/participations/${result.participation.id}`).json(result);
+  });
+
+  app.get('/api/participations/mine', auth.requireAuth, (req, res) => {
+    res.json({ participations: repo.listParticipationsByUser(req.user.id) });
+  });
+
+  app.post('/api/participations/:id/cancel', auth.requireAuth, (req, res) => {
+    const participationId = parsePositiveInt(req.params.id, '참가 ID');
+    res.json(service.cancelParticipation(req.user, participationId));
+  });
+
+  app.patch('/api/participations/:id/team', auth.requireAuth, (req, res) => {
+    const participationId = parsePositiveInt(req.params.id, '참가 ID');
+    res.json({ participation: service.swapParticipationTeam(req.user, participationId, req.body?.team) });
+  });
+
+  app.post('/api/participations/:id/attendance', auth.requireAuth, (req, res) => {
+    const participationId = parsePositiveInt(req.params.id, '참가 ID');
+    res.json(service.recordAttendance(req.user, participationId, req.body?.status));
+  });
+
+  // Team Battle Challenges
+  app.post('/api/matches/:id/challenges', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    const challenge = service.sendChallenge(req.user, matchId, req.body || {});
+    res.status(201).location(`/api/challenges/${challenge.id}`).json({ challenge });
+  });
+
+  app.post('/api/challenges/:id/withdraw', auth.requireAuth, (req, res) => {
+    const challengeId = parsePositiveInt(req.params.id, '대결 신청 ID');
+    res.json({ challenge: service.withdrawChallenge(req.user, challengeId) });
+  });
+
+  app.post('/api/challenges/:id/accept', auth.requireAuth, (req, res) => {
+    const challengeId = parsePositiveInt(req.params.id, '대결 신청 ID');
+    res.json(service.acceptChallenge(req.user, challengeId));
+  });
+
+  app.post('/api/challenges/:id/reject', auth.requireAuth, (req, res) => {
+    const challengeId = parsePositiveInt(req.params.id, '대결 신청 ID');
+    res.json({ challenge: service.rejectChallenge(req.user, challengeId, req.body?.reason) });
+  });
+
+  // Mercenary Profiles (FA Resume) & Scout Offers
+  app.get('/api/profiles', auth.optionalAuth, (req, res) => {
+    const sport = typeof req.query.sport === 'string' && req.query.sport.trim() ? req.query.sport.trim().toUpperCase() : undefined;
+    const position = typeof req.query.position === 'string' && req.query.position.trim() ? req.query.position.trim().toUpperCase() : undefined;
+    const search = typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : undefined;
+    const profiles = repo.listProfiles({ sport, position, search });
+    const myProfile = req.user ? repo.getProfileByUserId(req.user.id) : null;
+    res.json({ profiles, myProfile });
+  });
+
+  app.put('/api/profiles/me', auth.requireAuth, (req, res) => {
+    const profile = service.upsertMercenaryProfile(req.user, req.body || {});
+    res.status(200).json({ profile });
+  });
+
+  app.patch('/api/profiles/me/status', auth.requireAuth, (req, res) => {
+    const profile = service.setProfileStatus(req.user, req.body?.status);
+    res.json({ profile });
+  });
+
+  app.post('/api/profiles/:id/offers', auth.requireAuth, (req, res) => {
+    const profileId = parsePositiveInt(req.params.id, '프로필 ID');
+    const offer = service.sendScoutOffer(req.user, profileId, req.body || {});
+    res.status(201).location(`/api/scout-offers/${offer.id}`).json({ offer });
+  });
+
+  app.get('/api/scout-offers/received', auth.requireAuth, (req, res) => {
+    res.json({ offers: repo.listReceivedScoutOffers(req.user.id) });
+  });
+
+  app.get('/api/scout-offers/sent', auth.requireAuth, (req, res) => {
+    res.json({ offers: repo.listSentScoutOffers(req.user.id) });
+  });
+
+  app.post('/api/scout-offers/:id/accept', auth.requireAuth, (req, res) => {
+    const offerId = parsePositiveInt(req.params.id, '스카우트 제안 ID');
+    res.json(service.acceptScoutOffer(req.user, offerId));
+  });
+
+  app.post('/api/scout-offers/:id/decline', auth.requireAuth, (req, res) => {
+    const offerId = parsePositiveInt(req.params.id, '스카우트 제안 ID');
+    res.json({ offer: service.declineScoutOffer(req.user, offerId) });
+  });
+
+  app.post('/api/scout-offers/:id/cancel', auth.requireAuth, (req, res) => {
+    const offerId = parsePositiveInt(req.params.id, '스카우트 제안 ID');
+    res.json({ offer: service.cancelScoutOffer(req.user, offerId) });
+  });
+
+  // Audit logs (admin recent feed)
+  app.get('/api/audit-logs', auth.requireAuth, (req, res) => {
+    if (req.user.role !== 'ADMIN') {
+      throw forbidden('FORBIDDEN', '관리자(ADMIN)만 전체 감사 로그를 조회할 수 있습니다.');
+    }
+    res.json({ logs: repo.listRecentAuditLogs(50) });
+  });
+
+  // Static frontend
+  app.use(express.static(publicDir));
+  app.get('/', (req, res) => {
+    res.sendFile(resolve(publicDir, 'index.html'));
+  });
+
+  // API 404 handler
+  app.use('/api', (req, res, next) => {
+    next(notFound('API 경로'));
+  });
+
+  // Global error handler
+  app.use((err, req, res, next) => {
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json({
+        error: { code: 'BAD_JSON', message: '유효한 JSON 요청 본문이 아닙니다.' },
+      });
+    }
+    if (err instanceof AppError) {
+      return res.status(err.status).json({
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.details ? { details: err.details } : {}),
+        },
+      });
+    }
+    console.error('[Unexpected Error]', err);
+    return res.status(500).json({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: '서버 내부 오류가 발생했습니다. 잠시 후 다시 시도해주세요.',
+      },
+    });
+  });
+
+  return { app, repo, service, auth };
+}
