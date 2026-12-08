@@ -8,6 +8,7 @@ const ICONS = {
 };
 
 const SPORT_LABELS = { FUTSAL: '풋살', SOCCER: '축구', BASKETBALL: '농구', BADMINTON: '배드민턴' };
+const MIN_TEAM_MEMBERS = { FUTSAL: 5, SOCCER: 9, BASKETBALL: 3, BADMINTON: 2 };
 const SPORT_POSITION_OPTIONS = {
   FUTSAL: [
     { value: 'ALL', short: 'ALL', label: '올라운드 (ALL)' },
@@ -481,12 +482,18 @@ function renderHeaderAndNav() {
 function populateCreateMatchOptions() {
   const select = document.getElementById('homeTeamSelect');
   if (!select) return;
+  const sport = document.querySelector('#createMatchForm select[name="sport"]')?.value || 'FUTSAL';
+  const minReq = MIN_TEAM_MEMBERS[sport] || 5;
   const captainTeams = getCaptainTeams();
   select.innerHTML =
     captainTeams.length === 0
       ? `<option value="">팀장인 팀이 없습니다 (팀 &amp; 랭킹에서 먼저 팀을 창단하세요)</option>`
       : captainTeams
-          .map((t) => `<option value="${t.id}">${escapeHtml(t.name)} (${t.wins}승 ${t.draws}무 ${t.losses}패${t.penaltyActive ? ' · 페널티 제한' : ''})</option>`)
+          .map((t) => {
+            const cnt = t.memberCount ?? 1;
+            const readyText = cnt >= minReq ? `멤버 ${cnt}명 · 대결 가능` : `멤버 ${cnt}/${minReq}명 · ${minReq - cnt}명 부족`;
+            return `<option value="${t.id}">${escapeHtml(t.name)} (${readyText}${t.penaltyActive ? ' · 페널티 제한' : ''})</option>`;
+          })
           .join('');
 }
 
@@ -1286,17 +1293,26 @@ function renderMatchDetail(data) {
           <button class="btn btn-dark btn-sm" id="detailLoginBtn">로그인하기</button>
         </div>`;
     } else if (state.user && !isHomeCaptain && match.status === 'RECRUITING') {
+      const minReq = MIN_TEAM_MEMBERS[match.sport] || 5;
+      const hasUnderStrength = eligibleTeams.some((t) => (t.memberCount ?? 1) < minReq);
       challengeActionHtml = `
         <div class="detail-panel">
           <h4>우리 팀으로 대결 신청</h4>
+          <p class="muted" style="margin:0 0 10px;">${SPORT_LABELS[match.sport] || match.sport} 팀 대결은 양 팀 모두 <strong>최소 ${minReq}명 이상</strong>이어야 성사됩니다.${hasUnderStrength ? ` <button type="button" class="link-btn" id="detailGoScoutBtn" style="font-size:0.8rem;">용병 스카우트에서 팀원 영입 ↗</button>` : ''}</p>
           <div id="detailActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           ${
             eligibleTeams.length === 0
               ? `<p class="subtext" style="margin:0;">팀장(CAPTAIN)으로 등록된 팀이 있어야 대결을 신청할 수 있습니다. <strong>팀 &amp; 랭킹</strong> 탭에서 팀을 창단해보세요.</p>`
               : `
                 <form id="sendChallengeForm" class="stack">
-                  <select name="challengerTeamId" class="input" style="max-width:300px;">
-                    ${eligibleTeams.map((t) => `<option value="${t.id}">${escapeHtml(t.name)} (${t.wins}승 ${t.draws}무 ${t.losses}패${t.penaltyActive ? ' · 제한됨' : ''})</option>`).join('')}
+                  <select name="challengerTeamId" class="input" style="max-width:360px;">
+                    ${eligibleTeams
+                      .map((t) => {
+                        const cnt = t.memberCount ?? 1;
+                        const readyStr = cnt >= minReq ? `멤버 ${cnt}명 · 가능` : `멤버 ${cnt}/${minReq}명 · ${minReq - cnt}명 부족`;
+                        return `<option value="${t.id}">${escapeHtml(t.name)} (${readyStr}${t.penaltyActive ? ' · 제한됨' : ''})</option>`;
+                      })
+                      .join('')}
                   </select>
                   <div class="action-row">
                     <input name="message" class="input" style="flex:1; min-width:240px;" required minlength="5" maxlength="200" placeholder="홈 팀에게 전할 출사표 메시지를 입력하세요 (5~200자)" />
@@ -1642,6 +1658,7 @@ function renderMatchDetail(data) {
 
 function bindDetailEvents(match) {
   document.getElementById('detailLoginBtn')?.addEventListener('click', () => { closeDetailModal(); openAuthModal(); });
+  document.getElementById('detailGoScoutBtn')?.addEventListener('click', () => { closeDetailModal(); switchView('scout'); });
 
   let currentJoinMode = document.querySelector('#joinModeTabs .join-mode-btn.active')?.dataset.joinMode || 'solo';
   document.querySelectorAll('#joinModeTabs .join-mode-btn').forEach((btn) => {
@@ -2303,6 +2320,10 @@ async function loadTeams() {
               else if (t.isMember) actionBtn = `<button class="btn btn-outline btn-sm leave-team-btn" data-team-id="${t.id}">탈퇴</button>`;
               else actionBtn = `<button class="btn btn-dark btn-sm join-team-btn" data-team-id="${t.id}">가입</button>`;
 
+              const minReq = MIN_TEAM_MEMBERS[t.sport] || 5;
+              const rosterNote = t.memberCount >= minReq
+                ? `멤버 ${t.memberCount}명 · 대결 가능`
+                : `멤버 ${t.memberCount}/${minReq}명 · ${minReq - t.memberCount}명 부족`;
               return `
                 <div class="team-row ${state.highlightTeamId === t.id ? 'team-highlight' : ''}" data-team-row-id="${t.id}">
                   <div class="team-row-left">
@@ -2313,7 +2334,7 @@ async function loadTeams() {
                         <strong>${escapeHtml(t.name)}</strong>
                         ${t.penaltyActive ? `<span class="tag tag-rose">페널티 (노쇼 ${t.noShowCount})</span>` : ''}
                       </div>
-                      <div class="muted" style="margin-top:3px;">${SPORT_LABELS[t.sport] || t.sport} · ${SKILL_LABELS[t.skillLevel] || t.skillLevel} · 팀장 ${escapeHtml(t.captainName)} · 멤버 ${t.memberCount}명${t.description ? ` · ${escapeHtml(t.description)}` : ''}</div>
+                      <div class="muted" style="margin-top:3px;">${SPORT_LABELS[t.sport] || t.sport} · ${SKILL_LABELS[t.skillLevel] || t.skillLevel} · 팀장 ${escapeHtml(t.captainName)} · ${rosterNote}${t.description ? ` · ${escapeHtml(t.description)}` : ''}</div>
                     </div>
                   </div>
                   <div class="team-right">
@@ -3206,6 +3227,7 @@ function bindEvents() {
   });
 
   document.querySelectorAll('#createTypePicker .type-card').forEach((btn) => btn.addEventListener('click', () => setCreateMatchMode(btn.dataset.createType)));
+  document.querySelector('#createMatchForm select[name="sport"]')?.addEventListener('change', () => populateCreateMatchOptions());
 
   document.getElementById('createMatchForm').addEventListener('submit', async (e) => {
     e.preventDefault();
