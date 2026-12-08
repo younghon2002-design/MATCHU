@@ -1427,3 +1427,94 @@ test('T25: 통합 일정 API(/api/schedule/mine) — 용병 참가·호스트 �
     await ctx.close();
   }
 });
+
+test('T26: 팀 대결 종목별 최소 로스터 인원 검사 (풋살 5명·축구 9명·농구 3명·배드민턴 2명) 및 수락 시점 재검사', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p2 = await ctx.login('player2');
+    const host1 = await ctx.login('host1'); // 팀 #1 (5명)
+
+    // 1. 1인 신생 풋살 팀 창단 -> 5명 미만이라 풋살 팀 대결 개설 & 대결 신청 모두 409 INSUFFICIENT_TEAM_MEMBERS 차단
+    const newTeamRes = await ctx.req('POST', '/api/teams', {
+      token: p2.accessToken,
+      body: { name: '신생 2인 팀', sport: 'FUTSAL', skillLevel: 'BEGINNER' },
+    });
+    assert.equal(newTeamRes.status, 201);
+    const smallTeamId = newTeamRes.data.team.id;
+
+    const failCreateFutsal = await ctx.req('POST', '/api/matches', {
+      token: p2.accessToken,
+      body: {
+        matchType: 'TEAM_BATTLE',
+        homeTeamId: smallTeamId,
+        title: '인원 부족 풋살 대결',
+        sport: 'FUTSAL',
+        location: '전북대 구장',
+        startTime: '2026-12-26T19:00',
+        endTime: '2026-12-26T21:00',
+        fee: 20000,
+        maxPlayers: 10,
+      },
+    });
+    assert.equal(failCreateFutsal.status, 409);
+    assert.equal(failCreateFutsal.data.error.code, 'INSUFFICIENT_TEAM_MEMBERS');
+
+    const failChallengeFutsal = await ctx.req('POST', '/api/matches/5/challenges', {
+      token: p2.accessToken,
+      body: { challengerTeamId: smallTeamId, message: '1명이지만 5:5 대결 신청합니다!' },
+    });
+    assert.equal(failChallengeFutsal.status, 409);
+    assert.equal(failChallengeFutsal.data.error.code, 'INSUFFICIENT_TEAM_MEMBERS');
+
+    // 2. 축구 팀 대결은 9명 이상 필수 -> 5명짜리 팀 #1도 축구 대결 개설 시 409 INSUFFICIENT_TEAM_MEMBERS 차단!
+    const failCreateSoccer = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        matchType: 'TEAM_BATTLE',
+        homeTeamId: 1,
+        title: '5명 팀의 축구 대결 시도',
+        sport: 'SOCCER',
+        location: '전북대 대운동장',
+        startTime: '2026-12-27T14:00',
+        endTime: '2026-12-27T16:00',
+        fee: 30000,
+        maxPlayers: 18,
+      },
+    });
+    assert.equal(failCreateSoccer.status, 409);
+    assert.equal(failCreateSoccer.data.error.code, 'INSUFFICIENT_TEAM_MEMBERS');
+
+    // 3. 배드민턴(최소 2명)은 팀원 1명 추가해 2명이 되면 대결 개설 성공!
+    const p3 = await ctx.login('player3');
+    await ctx.req('POST', `/api/teams/${smallTeamId}/join`, { token: p3.accessToken });
+    const okBadminton = await ctx.req('POST', '/api/matches', {
+      token: p2.accessToken,
+      body: {
+        matchType: 'TEAM_BATTLE',
+        homeTeamId: smallTeamId,
+        title: '2vs2 배드민턴 팀 대결',
+        sport: 'BADMINTON',
+        location: '덕진 실내 배드민턴장',
+        startTime: '2026-12-28T19:00',
+        endTime: '2026-12-28T21:00',
+        fee: 10000,
+        maxPlayers: 4,
+      },
+    });
+    assert.equal(okBadminton.status, 201);
+
+    // 4. 수락 시점 재검사: 팀 #2 멤버 1명이 탈퇴해 4명이 되면 매치 #5(풋살) 대결 수락이 409 INSUFFICIENT_TEAM_MEMBERS로 차단!
+    const m3User = await ctx.login('member3');
+    const leftRes = await ctx.req('POST', '/api/teams/2/leave', { token: m3User.accessToken });
+    assert.equal(leftRes.status, 200);
+    assert.equal(leftRes.data.team.memberCount, 4);
+
+    const m5 = await ctx.req('GET', '/api/matches/5');
+    const chTeam2 = m5.data.challenges.find((c) => c.challengerTeamId === 2);
+    const failAccept = await ctx.req('POST', `/api/challenges/${chTeam2.id}/accept`, { token: host1.accessToken });
+    assert.equal(failAccept.status, 409);
+    assert.equal(failAccept.data.error.code, 'INSUFFICIENT_TEAM_MEMBERS');
+  } finally {
+    await ctx.close();
+  }
+});
