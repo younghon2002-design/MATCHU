@@ -1405,6 +1405,82 @@ body.modal-open { overflow: hidden; }
 ========================================================= */
 .pitch-card { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: #ffffff; }
 .pitch-header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 14px 20px; background: #f8fafc; border-bottom: 1px solid var(--border); }
+.pitch-formation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 16px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--border);
+}
+.pitch-form-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+.pitch-form-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface-subtle);
+  padding: 3px;
+  border-radius: 9px;
+}
+.pitch-form-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 7px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.pitch-form-btn:hover { color: var(--ink); }
+.pitch-form-btn.active {
+  background: #ffffff;
+  color: var(--accent-hover);
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-xs);
+}
+.token-disc.is-gk {
+  box-shadow: 0 0 0 2.5px #fbbf24, 0 4px 10px rgba(0, 0, 0, 0.3);
+}
+.pitch-bench {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  background: #f8fafc;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+.pitch-bench-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bench-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink);
+}
 .ph-side { display: flex; align-items: center; gap: 10px; color: var(--ink); }
 .ph-side.right { justify-content: flex-end; text-align: right; }
 .ph-score { font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 1.25rem; padding: 4px 16px; border-radius: 10px; background: var(--ink); color: #ffffff; letter-spacing: 0.06em; }
