@@ -2349,7 +2349,8 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       const form = document.getElementById('loginForm');
       form.username.value = btn.dataset.user;
-      form.password.value = btn.dataset.pass;
+      form.password.value = '';
+      form.password.focus();
     });
   });
 

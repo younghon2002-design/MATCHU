@@ -27,11 +27,14 @@ function loadEnvFile() {
 
 loadEnvFile();
 
+const rawJwtSecret = (process.env.JWT_SECRET || '').trim();
+
 export const config = {
   rootDir,
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || '0.0.0.0',
-  jwtSecret: process.env.JWT_SECRET || randomBytes(32).toString('hex'),
+  hasJwtSecret: rawJwtSecret.length > 0,
+  jwtSecret: rawJwtSecret || randomBytes(32).toString('hex'),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '4h',
   dbPath: process.env.DB_PATH
     ? resolve(rootDir, process.env.DB_PATH)
@@ -43,3 +46,10 @@ export const config = {
   seedAdminPassword: process.env.SEED_ADMIN_PASSWORD || '',
   penaltyThreshold: 2,
 };
+
+export function validateProductionConfig(cfg = config) {
+  if (!cfg.isProduction) return;
+  if (!cfg.hasJwtSecret || String(cfg.jwtSecret || '').trim().length < 32) {
+    throw new Error('배포 환경(NODE_ENV=production)에서는 32자 이상의 JWT_SECRET 환경변수를 반드시 설정해야 합니다.');
+  }
+}

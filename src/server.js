@@ -1,7 +1,8 @@
-import { config } from './config.js';
+import { config, validateProductionConfig } from './config.js';
 import { openDb } from './db.js';
 import { createApp } from './app.js';
 
+validateProductionConfig();
 const db = openDb(config.dbPath, { seed: true });
 const { app } = createApp(db);
 
