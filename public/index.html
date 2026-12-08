@@ -228,18 +228,87 @@
         <div id="scoutProfilesGrid" class="scout-grid scout-grid-wide"></div>
       </section>
 
-      <!-- VIEW: MY SCHEDULE -->
+      <!-- VIEW: MY SCHEDULE (SUB-TABS: CALENDAR + MANNER REPORT) -->
       <section id="view-mine" class="view hidden">
         <div class="section-head">
           <div>
-            <h2>내 일정 &amp; 매너 리포트</h2>
-            <p class="subtext">내 매너 온도·받은 한 줄 코멘트와 참가 확정·대기·완료 매치를 한눈에 확인합니다.</p>
+            <h2>내 일정</h2>
+            <p class="subtext">참가 매치, 호스트 운영 매치, 소속 팀 대결 일정을 캘린더로 한눈에 관리합니다.</p>
           </div>
-          <button id="refreshMineBtn" class="btn btn-outline btn-sm">새로고침</button>
+          <div class="action-row">
+            <div class="mode-pills" id="mineSubTabs" role="tablist">
+              <button type="button" class="mode-pill active" data-mine-tab="schedule">일정 캘린더</button>
+              <button type="button" class="mode-pill" data-mine-tab="report">매너 리포트 · 내 크루</button>
+            </div>
+            <button id="refreshMineBtn" class="btn btn-outline btn-sm">새로고침</button>
+          </div>
         </div>
-        <div id="myReputationCard"></div>
-        <div id="myTeamsRow" class="my-teams-row"></div>
-        <div id="mineList" class="mine-list"></div>
+
+        <!-- SUB-PANE 1: SCHEDULE CALENDAR & LIST -->
+        <div id="mineSchedulePane">
+          <div class="cal-toolbar">
+            <div class="cal-filter-chips" id="mineStatusFilters">
+              <button type="button" class="cat-tab active" data-mine-filter="all">전체 일정</button>
+              <button type="button" class="cat-tab" data-mine-filter="upcoming">예정 · 진행 중</button>
+              <button type="button" class="cat-tab" data-mine-filter="completed">완료 · 평가 가능</button>
+            </div>
+            <div class="mode-pills" id="mineViewMode">
+              <button type="button" class="mode-pill active" data-mine-mode="calendar">캘린더</button>
+              <button type="button" class="mode-pill" data-mine-mode="list">목록</button>
+            </div>
+          </div>
+
+          <div id="mineCalendarWrap" class="calendar-layout">
+            <div class="cal-card">
+              <div class="cal-head">
+                <div class="cal-nav-group">
+                  <button type="button" class="btn-circle cal-nav-btn" id="calPrevBtn" aria-label="이전 달">‹</button>
+                  <h3 id="calMonthTitle" class="num">2026년 12월</h3>
+                  <button type="button" class="btn-circle cal-nav-btn" id="calNextBtn" aria-label="다음 달">›</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="calJumpMatchBtn">매치 있는 달</button>
+                </div>
+                <div class="cal-legend">
+                  <span class="cal-leg-item"><i class="cal-dot dot-confirmed"></i>확정</span>
+                  <span class="cal-leg-item"><i class="cal-dot dot-waitlist"></i>대기</span>
+                  <span class="cal-leg-item"><i class="cal-dot dot-battle"></i>팀·호스트</span>
+                  <span class="cal-leg-item"><i class="cal-dot dot-done"></i>완료</span>
+                </div>
+              </div>
+
+              <div class="cal-weekdays">
+                <span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span>
+              </div>
+              <div id="calGrid" class="cal-grid"></div>
+            </div>
+
+            <aside class="cal-agenda-card">
+              <div class="cal-agenda-head">
+                <div>
+                  <h3 id="calAgendaTitle">12월 전체 일정</h3>
+                  <p class="muted" id="calAgendaSub" style="margin:2px 0 0;">날짜를 클릭하면 해당 날짜의 일정만 모아볼 수 있습니다.</p>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm hidden" id="calShowMonthBtn">이달 전체</button>
+              </div>
+              <div id="calAgendaList" class="cal-agenda-list"></div>
+            </aside>
+          </div>
+
+          <div id="mineListWrap" class="hidden">
+            <div id="mineList" class="mine-list"></div>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 2: MANNER REPORT & MY CREWS -->
+        <div id="mineReportPane" class="hidden">
+          <div id="myReputationCard"></div>
+          <div class="surface-card" style="margin-top:16px;">
+            <div class="surface-head">
+              <h3>내 소속 크루</h3>
+              <button type="button" class="link-btn" id="mineGoTeamsBtn">팀 &amp; 랭킹 보기 ↗</button>
+            </div>
+            <div id="myTeamsRow" class="my-teams-row" style="margin-bottom:0;"></div>
+          </div>
+        </div>
       </section>
 
       <!-- VIEW: CREATE MATCH -->

@@ -192,10 +192,17 @@ const state = {
   user: null,
   myTeams: [],
   myParticipations: [],
+  myScheduleItems: [],
   myProfile: null,
   myReputation: null,
   pendingOffersCount: 0,
   view: 'matches',
+  mineSubTab: 'schedule',
+  mineMode: 'calendar',
+  mineFilter: 'all',
+  calYear: null,
+  calMonth: null,
+  calSelectedDate: '',
   filters: { matchType: '', sport: '', status: '', search: '', date: '', sort: 'soon' },
   scoutFilters: { sport: '', position: '', search: '' },
   offerTab: 'received',
@@ -396,7 +403,8 @@ function renderHeaderAndNav() {
           </div>
           <div class="muted" style="margin-top:3px;">@${escapeHtml(u.username)} · ${escapeHtml(u.role)}${u.penaltyActive ? ' · 참가 제한 중' : ''}</div>
         </div>
-        ${u.role !== 'ADMIN' ? `<button type="button" class="profile-menu-item" data-menu-action="mine"><span>내 일정 · 매너 리포트</span><span class="muted">↗</span></button>` : ''}
+        ${u.role !== 'ADMIN' ? `<button type="button" class="profile-menu-item" data-menu-action="mine-schedule"><span>내 일정 캘린더</span><span class="muted">↗</span></button>` : ''}
+        ${u.role !== 'ADMIN' ? `<button type="button" class="profile-menu-item" data-menu-action="mine-report"><span>매너 리포트 · 내 크루</span><span class="muted">↗</span></button>` : ''}
         <button type="button" class="profile-menu-item" data-menu-action="offers">
           <span>스카우트 제안함</span>
           ${state.pendingOffersCount > 0 ? `<span class="nav-badge">${state.pendingOffersCount}</span>` : `<span class="muted">↗</span>`}
@@ -427,6 +435,12 @@ function renderHeaderAndNav() {
       if (act === 'offers') {
         switchView('scout');
         openOffersInboxModal();
+      } else if (act === 'mine-schedule') {
+        setMineSubTab('schedule');
+        switchView('mine');
+      } else if (act === 'mine-report') {
+        setMineSubTab('report');
+        switchView('mine');
       } else {
         switchView(act);
       }
@@ -2406,65 +2420,322 @@ function renderMyReputationCard() {
   `;
 }
 
-async function loadMyParticipations() {
-  renderMyReputationCard();
-  document.getElementById('myTeamsRow').innerHTML = state.myTeams
-    .map(
-      (t) => `
-      <div class="my-team-chip">
-        <div class="crest crest-sm" style="--team-color:${escapeHtml(t.color)}">${escapeHtml(teamInitials(t.name))}</div>
-        <div>
-          <strong>${escapeHtml(t.name)}</strong>
-          <div class="muted">${t.myTeamRole === 'CAPTAIN' ? '팀장' : '멤버'} · ${t.wins}승 ${t.draws}무 ${t.losses}패</div>
-        </div>
-      </div>`
-    )
-    .join('');
+function setMineSubTab(tabName) {
+  state.mineSubTab = tabName === 'report' ? 'report' : 'schedule';
+  document.querySelectorAll('#mineSubTabs .mode-pill').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mineTab === state.mineSubTab);
+  });
+  document.getElementById('mineSchedulePane')?.classList.toggle('hidden', state.mineSubTab !== 'schedule');
+  document.getElementById('mineReportPane')?.classList.toggle('hidden', state.mineSubTab !== 'report');
+}
 
-  const wrap = document.getElementById('mineList');
-  wrap.innerHTML = `<p class="muted">불러오는 중...</p>`;
-  try {
-    const { participations } = await api('/api/participations/mine');
-    if (participations.length === 0) {
-      wrap.innerHTML = `<div class="empty-state">신청한 용병 매치가 없습니다.</div>`;
-      return;
-    }
-    wrap.innerHTML = participations
-      .map((p) => {
-        const canCancel = ['CONFIRMED', 'WAITLISTED'].includes(p.status) && ['RECRUITING', 'FULL'].includes(p.matchStatus);
-        return `
-          <div class="mine-item">
-            <div>
-              <div class="action-row" style="gap:8px;margin-bottom:5px;">
-                <span class="tag tag-${p.status}">${PART_STATUS_LABELS[p.status]}</span>
-                <span class="muted">${SPORT_LABELS[p.matchSport] || p.matchSport}${p.team ? ` · ${p.team === 'A' ? 'RED 팀' : 'BLUE 팀'}` : ''} · 매치 ${MATCH_STATUS_LABELS[p.matchStatus]}</span>
-              </div>
-              <strong>${escapeHtml(p.matchTitle)}</strong>
-              <div class="muted num">${formatDateTime(p.matchStartTime)} ~ ${p.matchEndTime.slice(11, 16)} · ${escapeHtml(p.matchLocation)} · 포지션 ${p.position}</div>
-            </div>
-            <div class="action-row">
-              ${p.matchStatus === 'COMPLETED' && p.status === 'ATTENDED' ? `<button class="btn btn-green btn-sm open-review-btn" data-match-id="${p.matchId}">★ 선수 평가 · POM</button>` : ''}
-              <button class="btn btn-outline btn-sm open-detail-btn" data-match-id="${p.matchId}">상세 보기</button>
-              ${canCancel ? `<button class="btn btn-danger btn-sm mine-cancel-btn" data-part-id="${p.id}">취소</button>` : ''}
-            </div>
-          </div>`;
+function classifyScheduleItem(item) {
+  const cancelled =
+    item.matchStatus === 'CANCELLED' ||
+    ['CANCELLED', 'MATCH_CANCELLED', 'NO_SHOW'].includes(item.participationStatus);
+  if (cancelled) {
+    const label =
+      item.participationStatus === 'NO_SHOW'
+        ? '노쇼'
+        : item.participationStatus === 'CANCELLED'
+          ? '본인 취소'
+          : '매치 취소됨';
+    return { tone: 'muted', badgeText: label, badgeClass: 'tag-CANCELLED', isUpcoming: false, isCompleted: false };
+  }
+  if (item.matchStatus === 'COMPLETED') {
+    const label =
+      item.relation === 'HOST'
+        ? '호스트 완료'
+        : item.relation === 'TEAM_BATTLE'
+          ? '팀 대결 완료'
+          : '출석 완료';
+    return { tone: 'done', badgeText: label, badgeClass: 'tag-COMPLETED', isUpcoming: false, isCompleted: true };
+  }
+  if (item.relation === 'TEAM_BATTLE') {
+    return {
+      tone: 'battle',
+      badgeText: item.challengePending ? '대결 신청 대기' : '팀 대결',
+      badgeClass: item.challengePending ? 'tag-amber' : 'tag-dark',
+      isUpcoming: true,
+      isCompleted: false,
+    };
+  }
+  if (item.relation === 'HOST') {
+    return { tone: 'battle', badgeText: '호스트 운영', badgeClass: 'tag-blue', isUpcoming: true, isCompleted: false };
+  }
+  if (item.participationStatus === 'WAITLISTED') {
+    return { tone: 'waitlist', badgeText: '대기열', badgeClass: 'tag-WAITLISTED', isUpcoming: true, isCompleted: false };
+  }
+  return { tone: 'confirmed', badgeText: '참가 확정', badgeClass: 'tag-CONFIRMED', isUpcoming: true, isCompleted: false };
+}
+
+function getFilteredScheduleItems() {
+  return (state.myScheduleItems || []).filter((item) => {
+    const info = classifyScheduleItem(item);
+    if (state.mineFilter === 'upcoming') return info.isUpcoming;
+    if (state.mineFilter === 'completed') return info.isCompleted;
+    return true;
+  });
+}
+
+function pickInitialCalendarMonth(items) {
+  const upcoming = items.find((i) => classifyScheduleItem(i).isUpcoming && i.startTime);
+  const anchor = upcoming || items.find((i) => i.startTime);
+  if (anchor) {
+    const [y, m] = anchor.startTime.slice(0, 7).split('-').map(Number);
+    if (y && m) return { year: y, month: m - 1 };
+  }
+  const now = new Date();
+  return { year: now.getFullYear(), month: now.getMonth() };
+}
+
+function formatScheduleSubtitle(item) {
+  const sport = SPORT_LABELS[item.sport] || item.sport;
+  if (item.relation === 'HOST') {
+    const extra = item.matchType === 'TEAM_BATTLE' ? '홈 팀 대결 운영' : `확정 ${item.confirmedCount ?? 0}/${item.maxPlayers ?? '-'}명`;
+    return `${sport} · ${extra} · ${MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus}`;
+  }
+  if (item.relation === 'TEAM_BATTLE') {
+    return `${sport} · ${item.teamRoleLabel || '팀 대결'} · ${MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus}`;
+  }
+  const teamTxt = item.team ? ` · ${item.team === 'A' ? 'RED 팀' : 'BLUE 팀'}` : '';
+  return `${sport}${teamTxt} · 포지션 ${POSITION_SHORT_LABELS[item.position] || item.position || 'ALL'} · ${MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus}`;
+}
+
+function renderScheduleCardHtml(item, compact = false) {
+  const info = classifyScheduleItem(item);
+  const canCancel =
+    item.relation === 'PARTICIPANT' &&
+    ['CONFIRMED', 'WAITLISTED'].includes(item.participationStatus) &&
+    ['RECRUITING', 'FULL'].includes(item.matchStatus);
+  const reviewBtnLabel = item.unreviewedCount > 0 ? `★ 평가 남기기 (${item.unreviewedCount})` : '★ 평가 · POM';
+  const timeStr = `${formatDateTime(item.startTime)} ~ ${(item.endTime || '').slice(11, 16)}`;
+
+  if (compact) {
+    return `
+      <div class="agenda-item">
+        <div class="agenda-top">
+          <span class="tag ${info.badgeClass}">${info.badgeText}</span>
+          <span class="muted num" style="font-size:0.78rem;">${(item.startTime || '').slice(5, 10)} · ${(item.startTime || '').slice(11, 16)}~${(item.endTime || '').slice(11, 16)}</span>
+        </div>
+        <div class="agenda-title">${escapeHtml(item.title)}</div>
+        <div class="agenda-meta">${escapeHtml(formatScheduleSubtitle(item))}</div>
+        <div class="agenda-meta">${escapeHtml(item.location)}${item.scoreA !== null && item.scoreA !== undefined ? ` · 최종 ${item.scoreA}:${item.scoreB}` : ''}</div>
+        <div class="action-row" style="margin-top:2px;">
+          ${item.canReview ? `<button class="btn btn-green btn-sm open-review-btn" data-match-id="${item.matchId}">${reviewBtnLabel}</button>` : ''}
+          <button class="btn btn-outline btn-sm open-detail-btn" data-match-id="${item.matchId}">상세 보기</button>
+          ${canCancel ? `<button class="btn btn-danger btn-sm mine-cancel-btn" data-part-id="${item.participationId}">취소</button>` : ''}
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="mine-item">
+      <div>
+        <div class="action-row" style="gap:8px;margin-bottom:5px;">
+          <span class="tag ${info.badgeClass}">${info.badgeText}</span>
+          <span class="muted">${escapeHtml(formatScheduleSubtitle(item))}</span>
+        </div>
+        <strong>${escapeHtml(item.title)}</strong>
+        <div class="muted num">${timeStr} · ${escapeHtml(item.location)}${item.scoreA !== null && item.scoreA !== undefined ? ` · 최종 ${item.scoreA}:${item.scoreB}` : ''}</div>
+      </div>
+      <div class="action-row">
+        ${item.canReview ? `<button class="btn btn-green btn-sm open-review-btn" data-match-id="${item.matchId}">${reviewBtnLabel}</button>` : ''}
+        <button class="btn btn-outline btn-sm open-detail-btn" data-match-id="${item.matchId}">상세 보기</button>
+        ${canCancel ? `<button class="btn btn-danger btn-sm mine-cancel-btn" data-part-id="${item.participationId}">취소</button>` : ''}
+      </div>
+    </div>`;
+}
+
+function bindScheduleCardActions(container) {
+  if (!container) return;
+  container.querySelectorAll('.open-review-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openMatchDetail(Number(btn.dataset.matchId), 'reviews'));
+  });
+  container.querySelectorAll('.open-detail-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openMatchDetail(Number(btn.dataset.matchId)));
+  });
+  container.querySelectorAll('.mine-cancel-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await api(`/api/participations/${btn.dataset.partId}/cancel`, { method: 'POST' });
+        showToast(res.promoted ? `취소 완료 — 대기자 ${res.promoted.userName}님이 자동 승급되었습니다.` : '참가가 취소되었습니다.');
+        await syncCurrentUser();
+        await loadMyParticipations();
+        await loadAllOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
+
+function renderMyScheduleView() {
+  const calWrap = document.getElementById('mineCalendarWrap');
+  const listWrap = document.getElementById('mineListWrap');
+  if (!calWrap || !listWrap) return;
+
+  const filtered = getFilteredScheduleItems();
+  calWrap.classList.toggle('hidden', state.mineMode !== 'calendar');
+  listWrap.classList.toggle('hidden', state.mineMode !== 'list');
+
+  // --- List View ---
+  const listEl = document.getElementById('mineList');
+  if (listEl) {
+    listEl.innerHTML =
+      filtered.length === 0
+        ? `<div class="empty-state">조건에 맞는 일정이 없습니다.</div>`
+        : filtered.map((item) => renderScheduleCardHtml(item, false)).join('');
+    bindScheduleCardActions(listEl);
+  }
+
+  // --- Calendar View ---
+  if (state.calYear === null || state.calMonth === null) {
+    const initYM = pickInitialCalendarMonth(state.myScheduleItems);
+    state.calYear = initYM.year;
+    state.calMonth = initYM.month;
+  }
+
+  const year = state.calYear;
+  const month = state.calMonth; // 0-indexed
+  const ymPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const titleEl = document.getElementById('calMonthTitle');
+  if (titleEl) titleEl.textContent = `${year}년 ${month + 1}월`;
+
+  // Group filtered items by YYYY-MM-DD
+  const byDate = new Map();
+  for (const item of filtered) {
+    const key = (item.startTime || '').slice(0, 10);
+    if (!key) continue;
+    if (!byDate.has(key)) byDate.set(key, []);
+    byDate.get(key).push(item);
+  }
+
+  const firstDay = new Date(year, month, 1);
+  const startDow = firstDay.getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const totalCells = Math.ceil((startDow + daysInMonth) / 7) * 7;
+
+  const cellsHtml = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const cellDate = new Date(year, month, i - startDow + 1);
+    const cy = cellDate.getFullYear();
+    const cm = cellDate.getMonth();
+    const cd = cellDate.getDate();
+    const dow = cellDate.getDay();
+    const dateKey = `${cy}-${String(cm + 1).padStart(2, '0')}-${String(cd).padStart(2, '0')}`;
+    const isOtherMonth = cm !== month;
+    const dayItems = byDate.get(dateKey) || [];
+    const isSelected = state.calSelectedDate === dateKey;
+
+    const chipsHtml = dayItems
+      .slice(0, 2)
+      .map((item) => {
+        const info = classifyScheduleItem(item);
+        const hhmm = (item.startTime || '').slice(11, 16);
+        const shortSport = SPORT_LABELS[item.sport] || item.sport;
+        const prefix = item.relation === 'TEAM_BATTLE' ? '대결' : shortSport;
+        return `<span class="cal-ev-chip cal-ev-${info.tone} num">${hhmm} ${prefix}</span>`;
       })
       .join('');
+    const moreHtml = dayItems.length > 2 ? `<span class="cal-ev-more">+${dayItems.length - 2}건</span>` : '';
 
-    wrap.querySelectorAll('.open-review-btn').forEach((btn) => btn.addEventListener('click', () => openMatchDetail(Number(btn.dataset.matchId), 'reviews')));
-    wrap.querySelectorAll('.open-detail-btn').forEach((btn) => btn.addEventListener('click', () => openMatchDetail(Number(btn.dataset.matchId))));
-    wrap.querySelectorAll('.mine-cancel-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          const res = await api(`/api/participations/${btn.dataset.partId}/cancel`, { method: 'POST' });
-          showToast(res.promoted ? `취소 완료 — 대기자 ${res.promoted.userName}님이 자동 승급되었습니다.` : '참가가 취소되었습니다.');
-          await loadMyParticipations();
-          await loadAllOverview();
-        } catch (err) { showToast(err.message, 'error'); }
+    cellsHtml.push(`
+      <button type="button" class="cal-cell ${isOtherMonth ? 'other-month' : ''} ${dayItems.length > 0 ? 'has-events' : ''} ${isSelected ? 'selected' : ''} ${dow === 0 ? 'is-sun' : ''} ${dow === 6 ? 'is-sat' : ''}" data-cal-date="${dateKey}">
+        <span class="cal-day-num num">
+          <span>${cd}</span>
+          ${dayItems.length > 0 ? `<span class="cal-day-count">${dayItems.length}</span>` : ''}
+        </span>
+        <span class="cal-events-stack">${chipsHtml}${moreHtml}</span>
+      </button>
+    `);
+  }
+
+  const gridEl = document.getElementById('calGrid');
+  if (gridEl) {
+    gridEl.innerHTML = cellsHtml.join('');
+    gridEl.querySelectorAll('.cal-cell').forEach((cell) => {
+      cell.addEventListener('click', () => {
+        const clicked = cell.dataset.calDate;
+        // If clicked a day in adjacent month, switch calendar month too
+        const [cy, cm] = clicked.split('-').map(Number);
+        if (cy !== state.calYear || cm - 1 !== state.calMonth) {
+          state.calYear = cy;
+          state.calMonth = cm - 1;
+          state.calSelectedDate = clicked;
+        } else {
+          state.calSelectedDate = state.calSelectedDate === clicked ? '' : clicked;
+        }
+        renderMyScheduleView();
       });
     });
+  }
+
+  // --- Right Agenda Panel ---
+  const agendaTitle = document.getElementById('calAgendaTitle');
+  const agendaSub = document.getElementById('calAgendaSub');
+  const showMonthBtn = document.getElementById('calShowMonthBtn');
+  const agendaList = document.getElementById('calAgendaList');
+
+  const hasSelectedInMonth = state.calSelectedDate && state.calSelectedDate.startsWith(ymPrefix);
+  let agendaItems = [];
+  if (hasSelectedInMonth) {
+    const dt = new Date(`${state.calSelectedDate}T00:00:00`);
+    agendaItems = byDate.get(state.calSelectedDate) || [];
+    if (agendaTitle) agendaTitle.textContent = `${dt.getMonth() + 1}월 ${dt.getDate()}일 (${DAY_NAMES[dt.getDay()]}) 일정`;
+    if (agendaSub) agendaSub.textContent = `선택한 날짜에 ${agendaItems.length}건의 일정이 있습니다.`;
+    showMonthBtn?.classList.remove('hidden');
+  } else {
+    agendaItems = filtered.filter((i) => (i.startTime || '').startsWith(ymPrefix));
+    if (agendaTitle) agendaTitle.textContent = `${month + 1}월 전체 일정 (${agendaItems.length}건)`;
+    if (agendaSub) agendaSub.textContent = '달력에서 날짜를 클릭하면 해당 날짜만 모아볼 수 있습니다.';
+    showMonthBtn?.classList.add('hidden');
+  }
+
+  if (agendaList) {
+    agendaList.innerHTML =
+      agendaItems.length === 0
+        ? `<div class="empty-state" style="padding:36px 16px;">${hasSelectedInMonth ? '선택한 날짜에는 예정된 일정이 없습니다.' : `${month + 1}월에는 등록된 일정이 없습니다.`}</div>`
+        : agendaItems.map((item) => renderScheduleCardHtml(item, true)).join('');
+    bindScheduleCardActions(agendaList);
+  }
+}
+
+async function loadMyParticipations() {
+  setMineSubTab(state.mineSubTab);
+  renderMyReputationCard();
+  const teamsRow = document.getElementById('myTeamsRow');
+  if (teamsRow) {
+    teamsRow.innerHTML =
+      state.myTeams.length === 0
+        ? `<p class="muted" style="margin:0;">아직 소속된 크루가 없습니다. 팀 &amp; 랭킹에서 크루에 가입하거나 창단해보세요.</p>`
+        : state.myTeams
+            .map(
+              (t) => `
+              <div class="my-team-chip">
+                <div class="crest crest-sm" style="--team-color:${escapeHtml(t.color)}">${escapeHtml(teamInitials(t.name))}</div>
+                <div>
+                  <strong>${escapeHtml(t.name)}</strong>
+                  <div class="muted">${t.myTeamRole === 'CAPTAIN' ? '팀장' : '멤버'} · ${t.wins}승 ${t.draws}무 ${t.losses}패</div>
+                </div>
+              </div>`
+            )
+            .join('');
+  }
+
+  const agendaList = document.getElementById('calAgendaList');
+  if (agendaList) agendaList.innerHTML = `<p class="muted">일정을 불러오는 중...</p>`;
+  try {
+    const { items } = await api('/api/schedule/mine');
+    state.myScheduleItems = items || [];
+    if (state.calYear === null || state.calMonth === null) {
+      const initYM = pickInitialCalendarMonth(state.myScheduleItems);
+      state.calYear = initYM.year;
+      state.calMonth = initYM.month;
+    }
+    renderMyScheduleView();
   } catch (err) {
-    wrap.innerHTML = `<div class="alert-error">${escapeHtml(err.message)}</div>`;
+    if (agendaList) agendaList.innerHTML = `<div class="alert-error">${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -2738,6 +3009,49 @@ function bindEvents() {
   document.getElementById('refreshScoutBtn').addEventListener('click', loadScoutView);
   document.getElementById('refreshMineBtn').addEventListener('click', loadMyParticipations);
   document.getElementById('refreshAdminBtn').addEventListener('click', loadAdminPanel);
+
+  // My Schedule sub-tabs, calendar controls & list switcher
+  document.querySelectorAll('#mineSubTabs .mode-pill').forEach((btn) => {
+    btn.addEventListener('click', () => setMineSubTab(btn.dataset.mineTab));
+  });
+  document.querySelectorAll('#mineViewMode .mode-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.mineMode = btn.dataset.mineMode;
+      document.querySelectorAll('#mineViewMode .mode-pill').forEach((b) => b.classList.toggle('active', b === btn));
+      renderMyScheduleView();
+    });
+  });
+  document.querySelectorAll('#mineStatusFilters .cat-tab').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.mineFilter = chip.dataset.mineFilter;
+      document.querySelectorAll('#mineStatusFilters .cat-tab').forEach((c) => c.classList.toggle('active', c === chip));
+      renderMyScheduleView();
+    });
+  });
+  document.getElementById('calPrevBtn')?.addEventListener('click', () => {
+    if (state.calMonth === 0) { state.calYear -= 1; state.calMonth = 11; }
+    else state.calMonth -= 1;
+    state.calSelectedDate = '';
+    renderMyScheduleView();
+  });
+  document.getElementById('calNextBtn')?.addEventListener('click', () => {
+    if (state.calMonth === 11) { state.calYear += 1; state.calMonth = 0; }
+    else state.calMonth += 1;
+    state.calSelectedDate = '';
+    renderMyScheduleView();
+  });
+  document.getElementById('calJumpMatchBtn')?.addEventListener('click', () => {
+    const ym = pickInitialCalendarMonth(state.myScheduleItems);
+    state.calYear = ym.year;
+    state.calMonth = ym.month;
+    state.calSelectedDate = '';
+    renderMyScheduleView();
+  });
+  document.getElementById('calShowMonthBtn')?.addEventListener('click', () => {
+    state.calSelectedDate = '';
+    renderMyScheduleView();
+  });
+  document.getElementById('mineGoTeamsBtn')?.addEventListener('click', () => switchView('teams'));
 
   // Scout filters & forms
   renderScoutPositionPills();
