@@ -1225,3 +1225,170 @@ test('T22: 배포 환경 JWT_SECRET 필수·길이(32자+) 검사 및 프론트�
   const html = readFileSync(indexHtmlPath, 'utf8');
   assert.equal(html.includes('data-pass='), false, 'public/index.html에 평문 data-pass 속성이 남아 있으면 안 됩니다.');
 });
+
+test('T23: 경기 후 선수 평가(실력/매너 태그·한 줄 코멘트), POM 투표, 권한·중복 차단 및 매너 온도/스카우트 연동 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p1 = await ctx.login('player1');
+    const p2 = await ctx.login('player2');
+    const p3 = await ctx.login('player3');
+    const p4 = await ctx.login('player4');
+
+    // 1. 미완료 매치(#1 FULL)에서 평가 시도 -> 409 INVALID_STATE
+    const notCompleted = await ctx.req('POST', '/api/matches/1/reviews', {
+      token: p1.accessToken,
+      body: { revieweeId: p2.user.id, sentiment: 'GOOD', skillRating: 5, mannerTags: ['FAIR_PLAY'] },
+    });
+    assert.equal(notCompleted.status, 409);
+    assert.equal(notCompleted.data.error.code, 'INVALID_STATE');
+
+    // 2. 완료 매치(#7)에 미참가자(player4)가 평가/POM 투표 시도 -> 403
+    const outsiderReview = await ctx.req('POST', '/api/matches/7/reviews', {
+      token: p4.accessToken,
+      body: { revieweeId: p1.user.id, sentiment: 'GOOD', skillRating: 5, mannerTags: ['FAIR_PLAY'] },
+    });
+    assert.equal(outsiderReview.status, 403);
+    assert.equal(outsiderReview.data.error.code, 'NOT_ELIGIBLE_REVIEWER');
+
+    const outsiderPom = await ctx.req('POST', '/api/matches/7/pom', {
+      token: p4.accessToken,
+      body: { nomineeId: p1.user.id },
+    });
+    assert.equal(outsiderPom.status, 403);
+    assert.equal(outsiderPom.data.error.code, 'NOT_ELIGIBLE_VOTER');
+
+    // 3. 셀프 평가 & 셀프 POM 투표 금지 -> 403
+    const selfReview = await ctx.req('POST', '/api/matches/7/reviews', {
+      token: p1.accessToken,
+      body: { revieweeId: p1.user.id, sentiment: 'GOOD', skillRating: 5, mannerTags: ['FAIR_PLAY'] },
+    });
+    assert.equal(selfReview.status, 403);
+    assert.equal(selfReview.data.error.code, 'SELF_REVIEW_FORBIDDEN');
+
+    const selfPom = await ctx.req('POST', '/api/matches/7/pom', {
+      token: p1.accessToken,
+      body: { nomineeId: p1.user.id },
+    });
+    assert.equal(selfPom.status, 403);
+    assert.equal(selfPom.data.error.code, 'SELF_VOTE_FORBIDDEN');
+
+    // 4. 한 줄 코멘트 120자 초과 -> 400 BAD_INPUT
+    const longComment = await ctx.req('POST', '/api/matches/7/reviews', {
+      token: p1.accessToken,
+      body: { revieweeId: p2.user.id, sentiment: 'GOOD', skillRating: 5, mannerTags: ['FAIR_PLAY'], comment: '가'.repeat(121) },
+    });
+    assert.equal(longComment.status, 400);
+
+    // 5. 정상 긍정 평가 (player1 -> player2, 매너 태그 2개 + 실력 태그 1개 + 한 줄 코멘트) -> +0.8°C 반영
+    const p2Before = (await ctx.req('GET', `/api/users/${p2.user.id}/reputation`)).data.reputation.mannerTemp;
+    const goodRes = await ctx.req('POST', '/api/matches/7/reviews', {
+      token: p1.accessToken,
+      body: {
+        revieweeId: p2.user.id,
+        sentiment: 'GOOD',
+        skillRating: 5,
+        skillTags: ['PASS_SENSE'],
+        mannerTags: ['MOOD_MAKER', 'FAIR_PLAY'],
+        comment: '연계 패스가 정말 깔끔했고 끝까지 매너 있게 뛰어서 즐거웠습니다!',
+      },
+    });
+    assert.equal(goodRes.status, 201);
+    assert.equal(goodRes.data.tempDelta, 0.8);
+    assert.equal(goodRes.data.reviewee.mannerTemp, Math.round((p2Before + 0.8) * 10) / 10);
+    assert.equal(goodRes.data.review.comment, '연계 패스가 정말 깔끔했고 끝까지 매너 있게 뛰어서 즐거웠습니다!');
+
+    // 6. 같은 상대 중복 평가 차단 -> 409 ALREADY_REVIEWED
+    const dupReview = await ctx.req('POST', '/api/matches/7/reviews', {
+      token: p1.accessToken,
+      body: { revieweeId: p2.user.id, sentiment: 'GOOD', skillRating: 5, mannerTags: ['FAIR_PLAY'] },
+    });
+    assert.equal(dupReview.status, 409);
+    assert.equal(dupReview.data.error.code, 'ALREADY_REVIEWED');
+
+    // 7. 비매너 피드백 (player1 -> player3, BAD + ROUGH_PLAY) -> -1.5°C 반영
+    const p3Before = (await ctx.req('GET', `/api/users/${p3.user.id}/reputation`)).data.reputation.mannerTemp;
+    const badRes = await ctx.req('POST', '/api/matches/7/reviews', {
+      token: p1.accessToken,
+      body: {
+        revieweeId: p3.user.id,
+        sentiment: 'BAD',
+        skillRating: 2,
+        mannerTags: ['ROUGH_PLAY'],
+        comment: '경합 시 조금만 더 조심해 주시면 좋겠습니다.',
+      },
+    });
+    assert.equal(badRes.status, 201);
+    assert.equal(badRes.data.tempDelta, -1.5);
+    assert.equal(badRes.data.reviewee.mannerTemp, Math.round((p3Before - 1.5) * 10) / 10);
+
+    // 8. POM 투표 (player1 -> player2) -> +0.8°C 반영 + 중복 투표 409 차단
+    const pomRes = await ctx.req('POST', '/api/matches/7/pom', {
+      token: p1.accessToken,
+      body: { nomineeId: p2.user.id },
+    });
+    assert.equal(pomRes.status, 201);
+    assert.equal(pomRes.data.nominee.mannerTemp, Math.round((p2Before + 1.6) * 10) / 10);
+    assert.equal(pomRes.data.pomSummary.totalVotes, 2);
+
+    const dupPom = await ctx.req('POST', '/api/matches/7/pom', {
+      token: p1.accessToken,
+      body: { nomineeId: p3.user.id },
+    });
+    assert.equal(dupPom.status, 409);
+    assert.equal(dupPom.data.error.code, 'ALREADY_VOTED_POM');
+
+    // 9. FA 스카우트 프로필 & 개인 평판 API에 매너 온도·칭찬 태그·POM 반영 확인
+    const rep2 = await ctx.req('GET', `/api/users/${p2.user.id}/reputation`);
+    assert.equal(rep2.status, 200);
+    assert.equal(rep2.data.reputation.pomCount, 1);
+    assert.ok(rep2.data.reputation.recentReviews.some((r) => r.comment.includes('연계 패스')));
+
+    const profilesRes = await ctx.req('GET', '/api/profiles');
+    const p2Profile = profilesRes.data.profiles.find((pr) => pr.userId === p2.user.id);
+    assert.ok(p2Profile);
+    assert.equal(p2Profile.mannerTemp, Math.round((p2Before + 1.6) * 10) / 10);
+    assert.equal(p2Profile.pomCount, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T24: 선수 평가·POM 투표 도중 감사 로그 오류 주입 시 리뷰·투표·매너 온도 전체 롤백 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const p1 = await ctx.login('player1');
+    const p2 = await ctx.login('player2');
+    const p2Before = (await ctx.req('GET', `/api/users/${p2.user.id}/reputation`)).data.reputation.mannerTemp;
+    const reviewsBefore = (await ctx.req('GET', '/api/matches/7/reviews')).data.reviews.length;
+
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_review_and_pom_log
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action IN ('SUBMIT_REVIEW', 'VOTE_POM')
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during review/pom audit');
+      END;
+    `);
+
+    const failedReview = await ctx.req('POST', '/api/matches/7/reviews', {
+      token: p1.accessToken,
+      body: { revieweeId: p2.user.id, sentiment: 'GOOD', skillRating: 5, mannerTags: ['FAIR_PLAY'], comment: '롤백 테스트' },
+    });
+    assert.equal(failedReview.status, 500);
+
+    const failedPom = await ctx.req('POST', '/api/matches/7/pom', {
+      token: p1.accessToken,
+      body: { nomineeId: p2.user.id },
+    });
+    assert.equal(failedPom.status, 500);
+
+    // 롤백 검증: 매너 온도, 리뷰 개수, POM 투표 수 모두 원상 유지!
+    const p2After = (await ctx.req('GET', `/api/users/${p2.user.id}/reputation`)).data.reputation.mannerTemp;
+    const reviewsAfter = (await ctx.req('GET', '/api/matches/7/reviews')).data;
+    assert.equal(p2After, p2Before);
+    assert.equal(reviewsAfter.reviews.length, reviewsBefore);
+    assert.equal(reviewsAfter.pomSummary.totalVotes, 1);
+  } finally {
+    await ctx.close();
+  }
+});
