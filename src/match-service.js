@@ -1,7 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { config } from './config.js';
 import { badInput, conflict, forbidden, notFound } from './errors.js';
-import { ALL_POSITIONS_SET, getCanonicalPositions, isValidPositionForSport } from './sports.js';
+import {
+  ALL_POSITIONS_SET,
+  SPORT_LABELS_KO,
+  getCanonicalPositions,
+  getMinTeamMembers,
+  isValidPositionForSport,
+} from './sports.js';
 import {
   BAD_MANNER_TAG_SET,
   MANNER_TAG_SET,
@@ -99,6 +105,18 @@ function validateScoreValue(value, label) {
     throw badInput(`${label}는 0 이상 50 이하의 정수여야 합니다.`);
   }
   return n;
+}
+
+function ensureTeamMeetsMinRoster(team, sport, actionLabel) {
+  const minRequired = getMinTeamMembers(sport);
+  const current = Number(team?.memberCount ?? 0);
+  if (current < minRequired) {
+    const sportLabel = SPORT_LABELS_KO[sport] || sport;
+    throw conflict(
+      'INSUFFICIENT_TEAM_MEMBERS',
+      `${sportLabel} 팀 대결 ${actionLabel}은(는) 팀원이 최소 ${minRequired}명 이상이어야 가능합니다. ("${team.name}" 현재 ${current}명 · 용병 스카우트에서 팀원을 영입해보세요.)`
+    );
+  }
 }
 
 export function createMatchService(repo, { penaltyThreshold = config.penaltyThreshold } = {}) {
@@ -264,6 +282,7 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
               `팀 "${homeTeam.name}"은(는) 노쇼 누적(${homeTeam.noShowCount}회)으로 대결 개설이 제한되어 있습니다.`
             );
           }
+          ensureTeamMeetsMinRoster(homeTeam, data.sport, '개설');
           const overlap = repo.findOverlappingTeamMatch(homeTeam.id, data.startTime, data.endTime);
           if (overlap) {
             throw conflict(
@@ -825,6 +844,11 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
             `팀 "${challengerTeam.name}"은(는) 노쇼 누적(${challengerTeam.noShowCount}회)으로 대결 신청이 제한되어 있습니다.`
           );
         }
+        ensureTeamMeetsMinRoster(challengerTeam, match.sport, '신청');
+        const homeTeam = match.homeTeamId ? repo.getTeamById(match.homeTeamId) : null;
+        if (homeTeam) {
+          ensureTeamMeetsMinRoster(homeTeam, match.sport, '성사');
+        }
 
         const existing = repo.findChallengeByMatchAndTeam(matchId, challengerTeam.id);
         if (existing) {
@@ -908,6 +932,12 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         if (match.status !== 'RECRUITING' || challenge.status !== 'PENDING') {
           throw conflict('INVALID_STATE', '대기 중인 대결 신청만 수락할 수 있습니다.');
         }
+
+        // 수락 시점에 양 팀 최소 로스터 인원(풋살 5명·축구 9명·농구 3명·배드민턴 2명) 재검사
+        const homeTeam = match.homeTeamId ? repo.getTeamById(match.homeTeamId) : null;
+        const challengerTeam = repo.getTeamById(challenge.challengerTeamId);
+        if (homeTeam) ensureTeamMeetsMinRoster(homeTeam, match.sport, '성사');
+        if (challengerTeam) ensureTeamMeetsMinRoster(challengerTeam, match.sport, '성사');
 
         // 수락 시점에 원정 팀의 동시간대 확정 매치 충돌 재검사
         const overlap = repo.findOverlappingTeamMatch(

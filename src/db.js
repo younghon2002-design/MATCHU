@@ -253,6 +253,15 @@ export function seedInitialData(db) {
       ['player3', '최하늘', 'PLAYER', 'GK', 1, 0, 35.1, seedPasswords.user],
       ['player4', '강도윤 (페널티)', 'PLAYER', 'DF', 2, 1, 30.5, seedPasswords.user],
       ['admin1', '운영관리자', 'ADMIN', 'ALL', 0, 0, 36.5, seedPasswords.admin],
+      // 5vs5 팀 대결 시연용 풀 스쿼드 팀원 시드 (각 팀 5명 충족)
+      ['member1', '박현우', 'PLAYER', 'FIXO', 0, 0, 37.4, seedPasswords.user],
+      ['member2', '김태영', 'PLAYER', 'GK', 0, 0, 38.0, seedPasswords.user],
+      ['member3', '윤지호', 'PLAYER', 'PIVO', 0, 0, 37.5, seedPasswords.user],
+      ['member4', '한소민', 'PLAYER', 'ALA', 0, 0, 38.1, seedPasswords.user],
+      ['member5', '송민재', 'PLAYER', 'FIXO', 0, 0, 37.2, seedPasswords.user],
+      ['member6', '장서준', 'PLAYER', 'PIVO', 0, 0, 37.9, seedPasswords.user],
+      ['member7', '임도현', 'PLAYER', 'FIXO', 0, 0, 37.3, seedPasswords.user],
+      ['member8', '오채원', 'PLAYER', 'GK', 0, 0, 38.4, seedPasswords.user],
     ];
 
     const userIds = {};
@@ -279,6 +288,8 @@ export function seedInitialData(db) {
     insertMember.run(t1, userIds.host1, 'CAPTAIN');
     insertMember.run(t1, userIds.player1, 'MEMBER');
     insertMember.run(t1, userIds.player2, 'MEMBER');
+    insertMember.run(t1, userIds.member1, 'MEMBER');
+    insertMember.run(t1, userIds.member2, 'MEMBER');
 
     const t2 = Number(insertTeam.run(
       '덕진 유나이티드', 'FUTSAL', 'INTERMEDIATE', '#3b82f6',
@@ -287,6 +298,9 @@ export function seedInitialData(db) {
     ).lastInsertRowid);
     insertMember.run(t2, userIds.host2, 'CAPTAIN');
     insertMember.run(t2, userIds.player3, 'MEMBER');
+    insertMember.run(t2, userIds.member3, 'MEMBER');
+    insertMember.run(t2, userIds.member4, 'MEMBER');
+    insertMember.run(t2, userIds.member5, 'MEMBER');
 
     const t3 = Number(insertTeam.run(
       '캠퍼스 스트라이커즈', 'FUTSAL', 'BEGINNER', '#10b981',
@@ -295,6 +309,9 @@ export function seedInitialData(db) {
     ).lastInsertRowid);
     insertMember.run(t3, userIds.player1, 'CAPTAIN');
     insertMember.run(t3, userIds.player2, 'MEMBER');
+    insertMember.run(t3, userIds.member6, 'MEMBER');
+    insertMember.run(t3, userIds.member7, 'MEMBER');
+    insertMember.run(t3, userIds.member8, 'MEMBER');
 
     const t4 = Number(insertTeam.run(
       '고스트 일레븐 (페널티)', 'FUTSAL', 'BEGINNER', '#f59e0b',
