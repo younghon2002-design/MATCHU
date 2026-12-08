@@ -181,7 +181,26 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
   return db;
 }
 
+// 로컬 개발·자동화 테스트 전용 기본값. 배포(NODE_ENV=production)에서는 사용하지 않는다.
+const LOCAL_DEFAULT_USER_PASSWORD = 'MatchUp123!';
+const LOCAL_DEFAULT_ADMIN_PASSWORD = 'Admin1234!';
+
+function resolveSeedPasswords() {
+  let user = config.seedUserPassword;
+  let admin = config.seedAdminPassword;
+  if (config.isProduction && (!user || !admin)) {
+    throw new Error('배포 환경에서는 SEED_USER_PASSWORD, SEED_ADMIN_PASSWORD 환경변수를 설정해야 시드 계정을 만들 수 있습니다.');
+  }
+  user = user || LOCAL_DEFAULT_USER_PASSWORD;
+  admin = admin || LOCAL_DEFAULT_ADMIN_PASSWORD;
+  for (const [name, value] of [['SEED_USER_PASSWORD', user], ['SEED_ADMIN_PASSWORD', admin]]) {
+    if (value.length < 8) throw new Error(`${name}는 8자 이상이어야 합니다.`);
+  }
+  return { user, admin };
+}
+
 export function seedInitialData(db) {
+  const seedPasswords = resolveSeedPasswords();
   db.exec('BEGIN IMMEDIATE');
   try {
     const insertUser = db.prepare(`
@@ -190,13 +209,13 @@ export function seedInitialData(db) {
     `);
 
     const demoUsers = [
-      ['host1', '김민수 (호스트)', 'HOST', 'MF', 0, 0, 'MatchUp123!'],
-      ['host2', '박지훈 (호스트)', 'HOST', 'DF', 0, 0, 'MatchUp123!'],
-      ['player1', '이서연', 'PLAYER', 'FW', 0, 0, 'MatchUp123!'],
-      ['player2', '정우성', 'PLAYER', 'MF', 0, 0, 'MatchUp123!'],
-      ['player3', '최하늘', 'PLAYER', 'GK', 1, 0, 'MatchUp123!'],
-      ['player4', '강도윤 (페널티)', 'PLAYER', 'DF', 2, 1, 'MatchUp123!'],
-      ['admin1', '운영관리자', 'ADMIN', 'ALL', 0, 0, 'Admin1234!'],
+      ['host1', '김민수 (호스트)', 'HOST', 'MF', 0, 0, seedPasswords.user],
+      ['host2', '박지훈 (호스트)', 'HOST', 'DF', 0, 0, seedPasswords.user],
+      ['player1', '이서연', 'PLAYER', 'FW', 0, 0, seedPasswords.user],
+      ['player2', '정우성', 'PLAYER', 'MF', 0, 0, seedPasswords.user],
+      ['player3', '최하늘', 'PLAYER', 'GK', 1, 0, seedPasswords.user],
+      ['player4', '강도윤 (페널티)', 'PLAYER', 'DF', 2, 1, seedPasswords.user],
+      ['admin1', '운영관리자', 'ADMIN', 'ALL', 0, 0, seedPasswords.admin],
     ];
 
     const userIds = {};

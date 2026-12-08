@@ -37,5 +37,9 @@ export const config = {
     ? resolve(rootDir, process.env.DB_PATH)
     : resolve(rootDir, 'data/matchup.sqlite'),
   corsOrigin: process.env.CORS_ORIGIN || '',
+  isProduction: process.env.NODE_ENV === 'production',
+  // 시연용 시드 계정 비밀번호: 배포(production)에서는 반드시 환경변수로 지정해야 함
+  seedUserPassword: process.env.SEED_USER_PASSWORD || '',
+  seedAdminPassword: process.env.SEED_ADMIN_PASSWORD || '',
   penaltyThreshold: 2,
 };

@@ -12,5 +12,7 @@ services:
       JWT_EXPIRES_IN: "${JWT_EXPIRES_IN:-4h}"
       DB_PATH: /app/data/matchup.sqlite
       CORS_ORIGIN: "${CORS_ORIGIN:-}"
+      SEED_USER_PASSWORD: "${SEED_USER_PASSWORD:?Set SEED_USER_PASSWORD in .env before running docker compose}"
+      SEED_ADMIN_PASSWORD: "${SEED_ADMIN_PASSWORD:?Set SEED_ADMIN_PASSWORD in .env before running docker compose}"
     volumes:
       - ./data:/app/data

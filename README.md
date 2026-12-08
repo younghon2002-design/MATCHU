@@ -55,6 +55,10 @@ npm start
 | `JWT_EXPIRES_IN` | `4h` | JWT 액세스 토큰 만료 시간 |
 | `DB_PATH` | `./data/matchup.sqlite` | SQLite 데이터베이스 파일 경로 |
 | `CORS_ORIGIN` | (비어 있음) | 교차 출처 허용 Origin 목록(쉼표 구분) |
+| `SEED_USER_PASSWORD` | 로컬: 개발용 기본값 / 배포: **필수** | 시연 계정(`host1`·`host2`·`player1~4`) 공통 비밀번호, 8자 이상 |
+| `SEED_ADMIN_PASSWORD` | 로컬: 개발용 기본값 / 배포: **필수** | 관리자 계정(`admin1`) 비밀번호, 8자 이상 |
+
+> `NODE_ENV=production`(Docker 이미지 기본값)에서는 `SEED_*` 값이 없으면 시드 생성을 거부하고 서버가 시작되지 않습니다. 시드는 **DB에 사용자가 한 명도 없을 때 한 번만** 들어가므로, 비밀번호를 바꾸려면 DB를 초기화(`npm run db:reset` 또는 `data/` 삭제)해야 합니다.
 
 ---
 
@@ -62,15 +66,18 @@ npm start
 
 초기 DB에는 **7개 계정**, **4개 팀(크루)**, **6개 매치(용병 4건 + 팀 대결 2건)**가 준비되어 있습니다.
 
-| 아이디 | 비밀번호 | 역할 / 팀장 소속 | 주요 시연 용도 |
-|---|---|---|---|
-| `host1` | `MatchUp123!` | `HOST` · 전북대 불꽃 FC 팀장 | 매치 #1(용병 A/B 팀 배정), 매치 #4(출석/노쇼), 매치 #5(팀 대결 수락→자동 거절→스코어 입력) |
-| `host2` | `MatchUp123!` | `HOST` · 덕진 유나이티드 팀장 | 매치 #6(대결 성사 완료→스코어/원정 노쇼 처리), 타 호스트 권한 분리 검증 |
-| `player1` | `MatchUp123!` | `PLAYER` · 캠퍼스 스트라이커즈 팀장 | 매치 #2 신청 시 `TIME_CONFLICT`, 매치 #1 취소 시 `player3` 자동 승급, 팀 대결 개설/신청 |
-| `player2` | `MatchUp123!` | `PLAYER` | 일반 플레이어 참가·팀 창단/가입 시연 |
-| `player3` | `MatchUp123!` | `PLAYER` (노쇼 1회) | 매치 #1 대기자(자동 승급 대상), 매치 #4 노쇼 체크 시 2회 누적 페널티 발동 대상 |
-| `player4` | `MatchUp123!` | `PLAYER` (페널티) · 고스트 일레븐 팀장(팀 페널티) | 개인 `PENALTY_RESTRICTED` 및 팀 `TEAM_PENALTY_RESTRICTED` 403 차단 검증 |
-| `admin1` | `Admin1234!` | `ADMIN` | 관리자 패널에서 개인·팀 노쇼 페널티 해제 및 전체 감사 로그 점검 |
+| 아이디 | 역할 / 팀장 소속 | 주요 시연 용도 |
+|---|---|---|
+| `host1` | `HOST` · 전북대 불꽃 FC 팀장 | 매치 #1(용병 A/B 팀 배정), 매치 #4(출석/노쇼), 매치 #5(팀 대결 수락→자동 거절→스코어 입력) |
+| `host2` | `HOST` · 덕진 유나이티드 팀장 | 매치 #6(대결 성사 완료→스코어/원정 노쇼 처리), 타 호스트 권한 분리 검증 |
+| `player1` | `PLAYER` · 캠퍼스 스트라이커즈 팀장 | 매치 #2 신청 시 `TIME_CONFLICT`, 매치 #1 취소 시 `player3` 자동 승급, 팀 대결 개설/신청 |
+| `player2` | `PLAYER` | 일반 플레이어 참가·팀 창단/가입 시연 |
+| `player3` | `PLAYER` (노쇼 1회) | 매치 #1 대기자(자동 승급 대상), 매치 #4 노쇼 체크 시 2회 누적 페널티 발동 대상 |
+| `player4` | `PLAYER` (페널티) · 고스트 일레븐 팀장(팀 페널티) | 개인 `PENALTY_RESTRICTED` 및 팀 `TEAM_PENALTY_RESTRICTED` 403 차단 검증 |
+| `admin1` | `ADMIN` | 관리자 패널에서 개인·팀 노쇼 페널티 해제 및 전체 감사 로그 점검 |
+
+- 비밀번호는 `SEED_USER_PASSWORD`(일반 계정 공통), `SEED_ADMIN_PASSWORD`(`admin1`) 환경변수로 정합니다.
+- **배포 서버의 실제 테스트 계정 비밀번호는 저장소에 적지 않고 LMS 제출란에만 기재합니다.**
 
 ---
 
@@ -95,9 +102,9 @@ npm test
 git clone <GitHub-저장소-URL>
 cd matchup
 cp .env.example .env
-# .env 파일에 32자 이상 JWT_SECRET 입력
+# .env 파일에 32자 이상 JWT_SECRET, SEED_USER_PASSWORD, SEED_ADMIN_PASSWORD 입력
 docker compose up -d --build
 ```
-(Docker 미사용 시 `npm ci --omit=dev && npm run db:seed && npm start`로 실행 가능)
+(Docker 미사용 시 `.env`에 같은 값을 넣고 `NODE_ENV=production npm ci --omit=dev && NODE_ENV=production npm run db:seed && NODE_ENV=production npm start`로 실행 가능)
 
 배포 후 JCloud 방화벽에서 `3000`번 포트를 개방하고, 다른 컴퓨터 브라우저에서 `http://<JCloud-IP>:3000` 접속 및 개발자 도구 Network 탭에서 API 요청이 `localhost`가 아닌 배포 주소로 향하는지 확인합니다.
