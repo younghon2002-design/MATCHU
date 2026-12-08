@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
+import { validateProductionConfig } from '../src/config.js';
 
 async function startTestServer(dbPath = ':memory:') {
   const db = openDb(dbPath, { seed: true });
@@ -1197,4 +1199,29 @@ test('T21: 친구 동반 신청 도중 오류 주입 시 전원 롤백(All-or-No
   } finally {
     await ctx.close();
   }
+});
+
+test('T22: 배포 환경 JWT_SECRET 필수·길이(32자+) 검사 및 프론트엔드 평문 비밀번호 미포함 검증', () => {
+  // 1. 개발 모드에서는 JWT_SECRET 미설정이어도 통과
+  assert.doesNotThrow(() => validateProductionConfig({ isProduction: false, hasJwtSecret: false, jwtSecret: '' }));
+
+  // 2. 배포 모드에서 JWT_SECRET 미설정 또는 32자 미만이면 시작 차단
+  assert.throws(
+    () => validateProductionConfig({ isProduction: true, hasJwtSecret: false, jwtSecret: 'a'.repeat(40) }),
+    /JWT_SECRET/
+  );
+  assert.throws(
+    () => validateProductionConfig({ isProduction: true, hasJwtSecret: true, jwtSecret: 'too-short-secret' }),
+    /JWT_SECRET/
+  );
+
+  // 3. 배포 모드에서 32자 이상 설정 시 통과
+  assert.doesNotThrow(() =>
+    validateProductionConfig({ isProduction: true, hasJwtSecret: true, jwtSecret: 'a'.repeat(32) })
+  );
+
+  // 4. 프론트엔드 HTML에 data-pass 평문 비밀번호 속성이 없는지 검증
+  const indexHtmlPath = resolve(fileURLToPath(new URL('../public/index.html', import.meta.url)));
+  const html = readFileSync(indexHtmlPath, 'utf8');
+  assert.equal(html.includes('data-pass='), false, 'public/index.html에 평문 data-pass 속성이 남아 있으면 안 됩니다.');
 });
