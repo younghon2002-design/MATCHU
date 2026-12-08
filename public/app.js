@@ -213,10 +213,31 @@ const state = {
 };
 
 function syncModalScrollLock() {
-  const anyOpen = ['authModal', 'detailModal', 'scoutModal'].some(
+  const anyOpen = ['authModal', 'detailModal', 'scoutModal', 'createTeamModal', 'myProfileModal', 'offersInboxModal'].some(
     (id) => !document.getElementById(id)?.classList.contains('hidden')
   );
   document.body.classList.toggle('modal-open', anyOpen);
+}
+
+function closeAllPopovers() {
+  document.getElementById('filterPopover')?.classList.add('hidden');
+  document.getElementById('filterPopoverBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('profilePopover')?.classList.add('hidden');
+  document.getElementById('profileMenuBtn')?.setAttribute('aria-expanded', 'false');
+}
+
+function syncFilterCountDot() {
+  const count =
+    (state.filters.sport ? 1 : 0) +
+    (state.filters.status ? 1 : 0) +
+    (state.filters.sort && state.filters.sort !== 'soon' ? 1 : 0);
+  const dot = document.getElementById('filterCountDot');
+  const btn = document.getElementById('filterPopoverBtn');
+  if (dot) {
+    dot.textContent = String(count);
+    dot.classList.toggle('hidden', count === 0);
+  }
+  btn?.classList.toggle('has-filters', count > 0);
 }
 
 function syncHeroCompact() {
@@ -225,7 +246,7 @@ function syncHeroCompact() {
   if (!banner) return;
   banner.classList.toggle('hero-compact', Boolean(state.heroCompact));
   if (toggleBtn) {
-    toggleBtn.textContent = state.heroCompact ? '배너 펼치기 ▾' : '배너 접기 ▴';
+    toggleBtn.textContent = state.heroCompact ? '안내 펼치기 ▾' : '안내 접기 ▴';
   }
 }
 
@@ -342,9 +363,7 @@ function renderHeaderAndNav() {
   const tabMine = document.getElementById('tabMine');
   const tabCreate = document.getElementById('tabCreate');
   const tabAdmin = document.getElementById('tabAdmin');
-  const statMyStatus = document.getElementById('statMyStatus');
 
-  const statMySub = document.getElementById('statMySub');
   if (!state.user) {
     authArea.innerHTML = `<button class="btn btn-login-nav" id="openAuthBtn">로그인</button>`;
     document.getElementById('openAuthBtn').addEventListener('click', openAuthModal);
@@ -352,8 +371,7 @@ function renderHeaderAndNav() {
     tabCreate.classList.add('hidden');
     tabAdmin.classList.add('hidden');
     document.getElementById('navOfferBadge')?.classList.add('hidden');
-    statMyStatus.textContent = '비로그인';
-    if (statMySub) statMySub.textContent = '클릭해 로그인 · 내 일정 확인';
+    document.getElementById('scoutOffersBtnBadge')?.classList.add('hidden');
     if (['mine', 'create', 'admin'].includes(state.view)) switchView('matches');
     return;
   }
@@ -361,25 +379,68 @@ function renderHeaderAndNav() {
   const u = state.user;
   const captainTeams = getCaptainTeams();
   const canCreateMatch = u.role === 'HOST' || u.role === 'ADMIN' || captainTeams.length > 0;
-  const statusTag = u.penaltyActive
-    ? `<span class="tag tag-rose">제한됨</span>`
-    : u.noShowCount > 0
-      ? `<span class="tag tag-amber">노쇼 ${u.noShowCount}</span>`
-      : `<span class="tag tag-green">정상</span>`;
+  const tempVal = Number(u.mannerTemp ?? 36.5).toFixed(1);
 
   authArea.innerHTML = `
-    <div class="user-chip">
-      <strong>${escapeHtml(u.name)}</strong>
-      <span class="tag tag-neutral">${escapeHtml(u.role)}</span>
-      ${statusTag}
+    <div class="popover-anchor">
+      <button type="button" class="profile-trigger-btn" id="profileMenuBtn" aria-expanded="false" aria-controls="profilePopover">
+        <span>${escapeHtml(u.name)}</span>
+        <span class="profile-temp-mini num">${tempVal}°C</span>
+        <span class="muted" style="font-size:0.72rem;">▾</span>
+      </button>
+      <div id="profilePopover" class="popover-panel profile-popover hidden" role="menu">
+        <div class="profile-menu-head">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <strong>${escapeHtml(u.name)}</strong>
+            ${renderMannerBadge(u.mannerTemp)}
+          </div>
+          <div class="muted" style="margin-top:3px;">@${escapeHtml(u.username)} · ${escapeHtml(u.role)}${u.penaltyActive ? ' · 참가 제한 중' : ''}</div>
+        </div>
+        ${u.role !== 'ADMIN' ? `<button type="button" class="profile-menu-item" data-menu-action="mine"><span>내 일정 · 매너 리포트</span><span class="muted">↗</span></button>` : ''}
+        <button type="button" class="profile-menu-item" data-menu-action="offers">
+          <span>스카우트 제안함</span>
+          ${state.pendingOffersCount > 0 ? `<span class="nav-badge">${state.pendingOffersCount}</span>` : `<span class="muted">↗</span>`}
+        </button>
+        ${canCreateMatch ? `<button type="button" class="profile-menu-item" data-menu-action="create"><span>새 매치 개설</span><span class="muted">↗</span></button>` : ''}
+        ${u.role === 'ADMIN' ? `<button type="button" class="profile-menu-item" data-menu-action="admin"><span>관리자 패널</span><span class="muted">↗</span></button>` : ''}
+        <div class="profile-menu-divider"></div>
+        <button type="button" class="profile-menu-item danger" id="logoutBtn"><span>로그아웃</span></button>
+      </div>
     </div>
-    <button class="btn btn-outline btn-sm" id="logoutBtn">로그아웃</button>
   `;
-  document.getElementById('logoutBtn').addEventListener('click', () => {
+
+  const menuBtn = document.getElementById('profileMenuBtn');
+  const menuPop = document.getElementById('profilePopover');
+  menuBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = menuPop.classList.contains('hidden');
+    closeAllPopovers();
+    if (isHidden) {
+      menuPop.classList.remove('hidden');
+      menuBtn.setAttribute('aria-expanded', 'true');
+    }
+  });
+  menuPop?.querySelectorAll('[data-menu-action]').forEach((item) => {
+    item.addEventListener('click', () => {
+      const act = item.dataset.menuAction;
+      closeAllPopovers();
+      if (act === 'offers') {
+        switchView('scout');
+        openOffersInboxModal();
+      } else {
+        switchView(act);
+      }
+    });
+  });
+
+  document.getElementById('logoutBtn')?.addEventListener('click', () => {
+    closeAllPopovers();
     state.token = '';
     state.user = null;
     state.myTeams = [];
     state.myParticipations = [];
+    state.myProfile = null;
+    state.myReputation = null;
     state.heroManuallyToggled = false;
     state.heroCompact = false;
     localStorage.removeItem('matchup_token');
@@ -393,21 +454,12 @@ function renderHeaderAndNav() {
   tabMine.classList.toggle('hidden', u.role === 'ADMIN');
   tabCreate.classList.toggle('hidden', !canCreateMatch);
   tabAdmin.classList.toggle('hidden', u.role !== 'ADMIN');
-  const offerBadge = document.getElementById('navOfferBadge');
-  if (offerBadge) {
-    offerBadge.textContent = String(state.pendingOffersCount);
-    offerBadge.classList.toggle('hidden', state.pendingOffersCount <= 0);
-  }
-  const activeConfirmed = state.myParticipations.filter((p) => p.status === 'CONFIRMED').length;
-  statMyStatus.textContent = u.penaltyActive
-    ? `제한 (노쇼 ${u.noShowCount})`
-    : activeConfirmed > 0
-      ? `참가 확정 ${activeConfirmed}건`
-      : `소속 ${state.myTeams.length}팀`;
-  if (statMySub) {
-    statMySub.textContent = state.pendingOffersCount > 0
-      ? `도착한 스카우트 ${state.pendingOffersCount}건 · 내 일정 ↗`
-      : `${u.name} · 내 일정 바로가기 ↗`;
+  for (const badgeId of ['navOfferBadge', 'scoutOffersBtnBadge']) {
+    const el = document.getElementById(badgeId);
+    if (el) {
+      el.textContent = String(state.pendingOffersCount);
+      el.classList.toggle('hidden', state.pendingOffersCount <= 0);
+    }
   }
   populateCreateMatchOptions();
 }
@@ -447,12 +499,14 @@ async function loadAllOverview() {
     const [{ matches }, { teams }] = await Promise.all([api('/api/matches'), api('/api/teams')]);
     state.allMatches = matches;
     state.teams = teams;
-    document.getElementById('statTeams').textContent = `${teams.length}`;
-    document.getElementById('statMercenary').textContent = `${matches.filter((m) => m.matchType === 'MERCENARY' && ['RECRUITING', 'FULL'].includes(m.status)).length}`;
-    document.getElementById('statBattle').textContent = `${matches.filter((m) => m.matchType === 'TEAM_BATTLE' && ['RECRUITING', 'CLOSED'].includes(m.status)).length}`;
+    const statTeamsEl = document.getElementById('statTeams');
+    const statMercEl = document.getElementById('statMercenary');
+    const statBattleEl = document.getElementById('statBattle');
+    if (statTeamsEl) statTeamsEl.textContent = `${teams.length}`;
+    if (statMercEl) statMercEl.textContent = `${matches.filter((m) => m.matchType === 'MERCENARY' && ['RECRUITING', 'FULL'].includes(m.status)).length}`;
+    if (statBattleEl) statBattleEl.textContent = `${matches.filter((m) => m.matchType === 'TEAM_BATTLE' && ['RECRUITING', 'CLOSED'].includes(m.status)).length}`;
     renderHeroSpotlight(matches);
     renderDateRail(matches);
-    renderSidebarRankings(teams);
   } catch {}
   await loadMatches();
 }
@@ -629,10 +683,12 @@ function resetMatchFilters() {
   if (statusEl) statusEl.value = '';
   if (sortEl) sortEl.value = 'soon';
   if (searchEl) searchEl.value = '';
+  syncFilterCountDot();
   loadMatches();
 }
 
 function renderActiveFilterBar() {
+  syncFilterCountDot();
   const bar = document.getElementById('activeFilterBar');
   if (!bar) return;
   const chips = [];
@@ -808,8 +864,7 @@ function renderMatches(matches) {
           <div class="card-cover">
             <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
             <div class="card-cover-scrim"></div>
-            <div class="cover-top">
-              <span class="cover-pill">용병 · ${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel}</span>
+            <div class="cover-top" style="justify-content:flex-end;">
               <span class="tag tag-${m.status}">${MATCH_STATUS_LABELS[m.status]}</span>
             </div>
             <div class="cover-bottom-bar">
@@ -819,10 +874,8 @@ function renderMatches(matches) {
           <div class="card-body">
             ${getCardUserBadgesHtml(m)}
             <h3>${escapeHtml(m.title)}</h3>
-            <div class="meta-stack">
-              <div class="meta-row"><span>${escapeHtml(m.location)}</span></div>
-              <div class="meta-row meta-host"><span>${escapeHtml(m.hostName)}${m.scoreA !== null ? ` · 최종 ${m.scoreA}:${m.scoreB}` : ''}</span></div>
-            </div>
+            <div class="card-meta-clean">${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel} · ${escapeHtml(m.location)}</div>
+            <div class="muted" style="font-size:0.8rem;">호스트 ${escapeHtml(m.hostName)}${m.scoreA !== null ? ` · 최종 ${m.scoreA}:${m.scoreB}` : ''}</div>
             <div class="card-price-main num">${formatWon(m.fee)}</div>
             <div class="capacity-block">
               <div class="capacity-head">
@@ -1152,19 +1205,29 @@ function buildReviewsTabHtml({ match, participations, reviews = [], pomSummary, 
           })
           .join('')}</div>`;
 
+  const canWriteReview = match.status === 'COMPLETED' && canInteract && reviewableTargets.length > 0;
+  const reviewToggleBtnHtml = canWriteReview
+    ? `<button type="button" class="btn btn-green btn-sm" id="toggleReviewFormBtn">+ 동료 평가 남기기</button>`
+    : match.status === 'COMPLETED' && !state.user
+      ? `<button type="button" class="btn btn-dark btn-sm" id="reviewLoginBtn">로그인하고 평가하기</button>`
+      : '';
+
   return `
     <div class="pom-banner">
       <div class="pom-head">
-        <div class="pom-title">🏆 오늘의 플레이어 (POM · Player of the Match)</div>
-        <span class="tag tag-neutral num">총 ${pomSummary?.totalVotes || 0}표</span>
+        <div class="pom-title">🏆 오늘의 플레이어 (POM)</div>
+        <span class="muted num" style="font-weight:700;">총 ${pomSummary?.totalVotes || 0}표</span>
       </div>
       <div class="pom-leader-row">${leadersHtml}</div>
       <div id="pomActionError" class="alert-error hidden"></div>
       ${pomActionHtml}
     </div>
-    ${reviewFormHtml}
     <div class="detail-panel">
-      <h4>경기 선수 평가 &amp; 한 줄 코멘트 (${reviews.length}건)</h4>
+      <div class="review-section-head">
+        <h4>경기 선수 평가 &amp; 한 줄 코멘트 (${reviews.length}건)</h4>
+        ${reviewToggleBtnHtml}
+      </div>
+      ${canWriteReview ? `<div id="reviewFormWrapper" class="hidden" style="margin-bottom:16px;">${reviewFormHtml}</div>` : reviewableTargets.length === 0 && canInteract ? `<p class="muted" style="margin:0 0 12px;">✓ 함께 뛴 출석 동료에 대한 평가를 모두 완료했습니다.</p>` : ''}
       ${feedHtml}
     </div>
   `;
@@ -1175,10 +1238,8 @@ function renderMatchDetail(data) {
   const isBattle = match.matchType === 'TEAM_BATTLE';
 
   document.getElementById('detailBadges').innerHTML = `
-    <span class="tag ${isBattle ? 'tag-dark' : 'tag-MERCENARY'}">${isBattle ? '팀 대결 챌린지' : '용병 모집 매치'}</span>
-    <span class="tag tag-neutral">${SPORT_LABELS[match.sport] || match.sport}</span>
-    <span class="tag tag-neutral">${SKILL_LABELS[match.skillLevel] || match.skillLevel}</span>
-    <span class="tag tag-${match.status}">${MATCH_STATUS_LABELS[match.status]} (${match.status})</span>
+    <span class="tag ${isBattle ? 'tag-dark' : 'tag-MERCENARY'}">${isBattle ? '팀 대결' : '용병 매치'}</span>
+    <span class="tag tag-${match.status}">${MATCH_STATUS_LABELS[match.status]}</span>
   `;
   document.getElementById('detailTitle').textContent = match.title;
 
@@ -1810,6 +1871,16 @@ function bindDetailEvents(match) {
   // --- Post-match Player Review & POM Events ---
   document.getElementById('reviewLoginBtn')?.addEventListener('click', () => { closeDetailModal(); openAuthModal(); });
 
+  const toggleReviewBtn = document.getElementById('toggleReviewFormBtn');
+  const reviewFormWrap = document.getElementById('reviewFormWrapper');
+  toggleReviewBtn?.addEventListener('click', () => {
+    if (!reviewFormWrap) return;
+    const willOpen = reviewFormWrap.classList.contains('hidden');
+    reviewFormWrap.classList.toggle('hidden', !willOpen);
+    toggleReviewBtn.textContent = willOpen ? '작성 접기 ▴' : '+ 동료 평가 남기기';
+    if (willOpen) reviewFormWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+
   document.querySelectorAll('.pom-vote-action').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const errBox = document.getElementById('pomActionError');
@@ -1963,17 +2034,18 @@ function renderScoutProfiles(profiles) {
       const isMine = state.user && state.user.id === p.userId;
       const mannerTag = p.penaltyActive
         ? `<span class="tag tag-rose">페널티 제한</span>`
-        : `${renderMannerBadge(p.mannerTemp)}${p.pomCount > 0 ? ` <span class="tag tag-green">🏆 POM ${p.pomCount}</span>` : ''}`;
+        : renderMannerBadge(p.mannerTemp);
       const topTagsHtml =
         p.topTags && p.topTags.length > 0
           ? `<div class="profile-tags-mini">${p.topTags
+              .slice(0, 2)
               .map((t) => `<span class="praise-chip ${t.category === 'SKILL' ? 'skill' : ''}">${escapeHtml(t.label)}</span>`)
               .join('')}</div>`
           : '';
 
       let footerAction = `<span class="muted">호스트·팀장 로그인 시 제안 가능</span>`;
       if (isMine) {
-        footerAction = `<span class="tag tag-dark">내 공개 이력서</span>`;
+        footerAction = `<span class="muted" style="font-weight:700;">내 공개 이력서</span>`;
       } else if (canScoutAny && !p.penaltyActive) {
         footerAction = `<button class="btn btn-dark btn-sm open-scout-btn" data-profile-id="${p.id}">스카우트 제안</button>`;
       }
@@ -1984,32 +2056,19 @@ function renderScoutProfiles(profiles) {
             <div class="profile-ident">
               <div class="pos-badge pos-${escapeHtml(p.position)}">${escapeHtml(POSITION_SHORT_LABELS[p.position] || p.position)}</div>
               <div>
-                <div style="font-weight:800;font-size:1.02rem;">${escapeHtml(p.userName)}</div>
-                <div class="muted">@${escapeHtml(p.username)} · ${formatFootForSport(p.sport, p.preferredFoot)} · 출석 ${p.attendedCount}회${p.avgSkillRating ? ` · ★ ${p.avgSkillRating}` : ''}</div>
+                <div style="font-weight:800;font-size:1.02rem;">${escapeHtml(p.userName)} <span class="muted" style="font-weight:500;font-size:0.82rem;">@${escapeHtml(p.username)}</span></div>
+                <div class="card-meta-clean">${SPORT_LABELS[p.sport] || p.sport} · ${POSITION_FULL_LABELS[p.position] || p.position} · ${SKILL_LABELS[p.skillLevel] || p.skillLevel} · ${formatFootForSport(p.sport, p.preferredFoot)}</div>
               </div>
             </div>
-            <div class="action-row">${mannerTag}</div>
+            ${mannerTag}
           </div>
 
-          <div class="tag-row">
-            <span class="tag tag-neutral">${SPORT_LABELS[p.sport] || p.sport}</span>
-            <span class="tag tag-neutral">${POSITION_FULL_LABELS[p.position] || p.position}</span>
-            <span class="tag tag-neutral">${SKILL_LABELS[p.skillLevel] || p.skillLevel}</span>
-          </div>
-          ${topTagsHtml}
-
-          <div class="profile-resume-box">
-            <div class="resume-row">
-              <span class="resume-label">활동 지역</span>
-              <strong>${escapeHtml(p.region)}</strong>
-            </div>
-            <div class="resume-row">
-              <span class="resume-label">가능 시간</span>
-              <strong>${escapeHtml(p.availableTime)}</strong>
-            </div>
+          <div class="muted num" style="font-size:0.82rem;">
+            출석 ${p.attendedCount}회${p.avgSkillRating ? ` · ★ ${p.avgSkillRating}` : ''}${p.pomCount > 0 ? ` · 🏆 POM ${p.pomCount}회` : ''} · ${escapeHtml(p.region)} · ${escapeHtml(p.availableTime)}
           </div>
 
           <p class="profile-bio">${escapeHtml(p.bio)}</p>
+          ${topTagsHtml}
 
           <div class="profile-foot">
             <span class="muted num">업데이트 ${formatDateTime(p.updatedAt)}</span>
@@ -2214,8 +2273,8 @@ async function loadTeams() {
   try {
     const { teams } = await api('/api/teams');
     state.teams = teams;
-    document.getElementById('statTeams').textContent = `${teams.length}`;
-    renderSidebarRankings(teams);
+    const statTeamsEl = document.getElementById('statTeams');
+    if (statTeamsEl) statTeamsEl.textContent = `${teams.length}`;
 
     wrap.innerHTML =
       teams.length === 0
@@ -2225,8 +2284,8 @@ async function loadTeams() {
               const rank = idx + 1;
               let actionBtn = '';
               if (!state.user) actionBtn = `<span class="muted">로그인 필요</span>`;
-              else if (state.user.role === 'ADMIN') actionBtn = `<span class="tag tag-neutral">관리자</span>`;
-              else if (t.isCaptain) actionBtn = `<span class="tag tag-dark">팀장</span>`;
+              else if (state.user.role === 'ADMIN') actionBtn = `<span class="muted">관리자</span>`;
+              else if (t.isCaptain) actionBtn = `<span class="tag tag-dark">내 팀장</span>`;
               else if (t.isMember) actionBtn = `<button class="btn btn-outline btn-sm leave-team-btn" data-team-id="${t.id}">탈퇴</button>`;
               else actionBtn = `<button class="btn btn-dark btn-sm join-team-btn" data-team-id="${t.id}">가입</button>`;
 
@@ -2236,13 +2295,11 @@ async function loadTeams() {
                     <div class="rank-num ${rank === 1 ? 'rank-1' : ''}">${rank}</div>
                     <div class="crest" style="--team-color:${escapeHtml(t.color)}">${escapeHtml(teamInitials(t.name))}</div>
                     <div>
-                      <div class="tag-row">
+                      <div class="action-row" style="gap:8px;">
                         <strong>${escapeHtml(t.name)}</strong>
-                        <span class="tag tag-neutral">${SPORT_LABELS[t.sport] || t.sport}</span>
-                        <span class="tag tag-neutral">${SKILL_LABELS[t.skillLevel] || t.skillLevel}</span>
                         ${t.penaltyActive ? `<span class="tag tag-rose">페널티 (노쇼 ${t.noShowCount})</span>` : ''}
                       </div>
-                      <div class="muted" style="margin-top:3px;">팀장 ${escapeHtml(t.captainName)} · 멤버 ${t.memberCount}명 · ${escapeHtml(t.description || '소개 없음')}</div>
+                      <div class="muted" style="margin-top:3px;">${SPORT_LABELS[t.sport] || t.sport} · ${SKILL_LABELS[t.skillLevel] || t.skillLevel} · 팀장 ${escapeHtml(t.captainName)} · 멤버 ${t.memberCount}명${t.description ? ` · ${escapeHtml(t.description)}` : ''}</div>
                     </div>
                   </div>
                   <div class="team-right">
@@ -2378,11 +2435,9 @@ async function loadMyParticipations() {
         return `
           <div class="mine-item">
             <div>
-              <div class="tag-row" style="margin-bottom:6px;">
-                <span class="tag tag-neutral">${SPORT_LABELS[p.matchSport] || p.matchSport}</span>
+              <div class="action-row" style="gap:8px;margin-bottom:5px;">
                 <span class="tag tag-${p.status}">${PART_STATUS_LABELS[p.status]}</span>
-                ${p.team ? `<span class="tag tag-team-${p.team}">${p.team === 'A' ? 'RED 팀' : 'BLUE 팀'}</span>` : ''}
-                <span class="tag tag-${p.matchStatus}">매치 ${MATCH_STATUS_LABELS[p.matchStatus]}</span>
+                <span class="muted">${SPORT_LABELS[p.matchSport] || p.matchSport}${p.team ? ` · ${p.team === 'A' ? 'RED 팀' : 'BLUE 팀'}` : ''} · 매치 ${MATCH_STATUS_LABELS[p.matchStatus]}</span>
               </div>
               <strong>${escapeHtml(p.matchTitle)}</strong>
               <div class="muted num">${formatDateTime(p.matchStartTime)} ~ ${p.matchEndTime.slice(11, 16)} · ${escapeHtml(p.matchLocation)} · 포지션 ${p.position}</div>
@@ -2452,6 +2507,7 @@ async function loadAdminPanel() {
 }
 
 function openAuthModal() {
+  closeAllPopovers();
   document.getElementById('authModal').classList.remove('hidden');
   document.getElementById('loginError').classList.add('hidden');
   document.getElementById('registerError').classList.add('hidden');
@@ -2459,6 +2515,57 @@ function openAuthModal() {
 }
 function closeAuthModal() {
   document.getElementById('authModal').classList.add('hidden');
+  syncModalScrollLock();
+}
+
+function openCreateTeamModal() {
+  closeAllPopovers();
+  if (!state.user) {
+    state.pendingAuthAction = 'create-team';
+    showToast('로그인 후 바로 크루를 창단할 수 있습니다.');
+    openAuthModal();
+    return;
+  }
+  document.getElementById('createTeamError')?.classList.add('hidden');
+  document.getElementById('createTeamModal')?.classList.remove('hidden');
+  syncModalScrollLock();
+  setTimeout(() => document.querySelector('#createTeamForm input[name="name"]')?.focus(), 120);
+}
+function closeCreateTeamModal() {
+  document.getElementById('createTeamModal')?.classList.add('hidden');
+  syncModalScrollLock();
+}
+
+function openMyProfileModal() {
+  closeAllPopovers();
+  if (!state.user) {
+    showToast('로그인 후 내 용병 이력서를 등록할 수 있습니다.');
+    openAuthModal();
+    return;
+  }
+  populateMyProfileForm();
+  document.getElementById('profileError')?.classList.add('hidden');
+  document.getElementById('myProfileModal')?.classList.remove('hidden');
+  syncModalScrollLock();
+}
+function closeMyProfileModal() {
+  document.getElementById('myProfileModal')?.classList.add('hidden');
+  syncModalScrollLock();
+}
+
+function openOffersInboxModal() {
+  closeAllPopovers();
+  if (!state.user) {
+    showToast('로그인 후 스카우트 제안함을 확인할 수 있습니다.');
+    openAuthModal();
+    return;
+  }
+  document.getElementById('offersInboxModal')?.classList.remove('hidden');
+  syncModalScrollLock();
+  loadScoutOffers();
+}
+function closeOffersInboxModal() {
+  document.getElementById('offersInboxModal')?.classList.add('hidden');
   syncModalScrollLock();
 }
 
@@ -2481,18 +2588,39 @@ function bindEvents() {
     loadMatches();
     document.getElementById('view-matches').scrollIntoView({ behavior: 'smooth' });
   });
-  document.getElementById('heroTeamsBtn').addEventListener('click', () => switchView('teams'));
-  document.getElementById('sideMoreTeamsBtn').addEventListener('click', () => switchView('teams'));
-  document.getElementById('sideCreateTeamBtn').addEventListener('click', () => {
-    if (!state.user) {
-      state.pendingAuthAction = 'create-team';
-      showToast('로그인 후 바로 크루를 창단할 수 있습니다.');
-      openAuthModal();
-      return;
+  document.getElementById('heroTeamsBtn')?.addEventListener('click', () => switchView('teams'));
+
+  document.getElementById('openCreateTeamBtn')?.addEventListener('click', openCreateTeamModal);
+  document.getElementById('closeCreateTeamModal')?.addEventListener('click', closeCreateTeamModal);
+  document.getElementById('createTeamModal')?.addEventListener('click', (e) => { if (e.target.id === 'createTeamModal') closeCreateTeamModal(); });
+
+  document.getElementById('openProfileModalBtn')?.addEventListener('click', openMyProfileModal);
+  document.getElementById('closeMyProfileModal')?.addEventListener('click', closeMyProfileModal);
+  document.getElementById('myProfileModal')?.addEventListener('click', (e) => { if (e.target.id === 'myProfileModal') closeMyProfileModal(); });
+
+  document.getElementById('openOffersModalBtn')?.addEventListener('click', openOffersInboxModal);
+  document.getElementById('closeOffersInboxModal')?.addEventListener('click', closeOffersInboxModal);
+  document.getElementById('offersInboxModal')?.addEventListener('click', (e) => { if (e.target.id === 'offersInboxModal') closeOffersInboxModal(); });
+
+  const filterBtn = document.getElementById('filterPopoverBtn');
+  const filterPop = document.getElementById('filterPopover');
+  filterBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = filterPop.classList.contains('hidden');
+    closeAllPopovers();
+    if (isHidden) {
+      filterPop.classList.remove('hidden');
+      filterBtn.setAttribute('aria-expanded', 'true');
     }
-    switchView('teams');
-    setTimeout(() => document.querySelector('#createTeamForm input[name="name"]')?.focus(), 180);
   });
+  filterPop?.addEventListener('click', (e) => e.stopPropagation());
+  document.getElementById('popoverCloseFilterBtn')?.addEventListener('click', closeAllPopovers);
+  document.getElementById('popoverResetFilterBtn')?.addEventListener('click', () => {
+    resetMatchFilters();
+    closeAllPopovers();
+  });
+
+  document.addEventListener('click', () => closeAllPopovers());
 
   document.getElementById('heroToggleBtn')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -2501,23 +2629,15 @@ function bindEvents() {
     syncHeroCompact();
   });
 
-  const statusCell = document.getElementById('scoreMyStatusCell');
-  if (statusCell) {
-    const handleStatusCell = () => {
-      if (!state.user) { openAuthModal(); return; }
-      if (state.user.role === 'ADMIN') { switchView('admin'); return; }
-      if (state.pendingOffersCount > 0) { switchView('scout'); return; }
-      switchView('mine');
-    };
-    statusCell.addEventListener('click', handleStatusCell);
-    statusCell.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleStatusCell(); } });
-  }
-
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    closeAllPopovers();
     if (!document.getElementById('authModal')?.classList.contains('hidden')) closeAuthModal();
     if (!document.getElementById('detailModal')?.classList.contains('hidden')) closeDetailModal();
     if (!document.getElementById('scoutModal')?.classList.contains('hidden')) closeScoutModal();
+    if (!document.getElementById('createTeamModal')?.classList.contains('hidden')) closeCreateTeamModal();
+    if (!document.getElementById('myProfileModal')?.classList.contains('hidden')) closeMyProfileModal();
+    if (!document.getElementById('offersInboxModal')?.classList.contains('hidden')) closeOffersInboxModal();
   });
 
   document.querySelectorAll('#modeSegment .mode-pill').forEach((btn) => {
@@ -2664,6 +2784,7 @@ function bindEvents() {
         },
       });
       showToast('용병 이력서가 저장·공개되었습니다!');
+      closeMyProfileModal();
       await syncCurrentUser();
       await loadScoutView();
     } catch (err) {
@@ -2743,6 +2864,7 @@ function bindEvents() {
       });
       form.reset();
       document.getElementById('teamColorInput').value = '#0f9d58';
+      closeCreateTeamModal();
       showToast(`"${team.name}" 팀이 창단되었습니다.`);
       await syncCurrentUser();
       await loadTeams();
@@ -2814,7 +2936,7 @@ function bindEvents() {
       if (state.pendingAuthAction === 'create-team') {
         state.pendingAuthAction = null;
         switchView('teams');
-        setTimeout(() => document.querySelector('#createTeamForm input[name="name"]')?.focus(), 180);
+        openCreateTeamModal();
       } else {
         if (state.view === 'scout') await loadScoutView();
         if (state.view === 'teams') await loadTeams();
