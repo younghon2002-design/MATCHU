@@ -1392,3 +1392,38 @@ test('T24: 선수 평가·POM 투표 도중 감사 로그 오류 주입 시 리�
     await ctx.close();
   }
 });
+
+test('T25: 통합 일정 API(/api/schedule/mine) — 용병 참가·호스트 운영·소속 팀 대결 통합 및 미평가 카운트 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    // 1. 비로그인 호출 차단 -> 401
+    const unauth = await ctx.req('GET', '/api/schedule/mine');
+    assert.equal(unauth.status, 401);
+
+    // 2. player1: 용병 참가(#1, #4, #7) + 소속 팀 대결(#5, #6) 모두 통합 조회 & 완료 매치 #7 미평가 인원(2명) 확인
+    const p1 = await ctx.login('player1');
+    const p1Sched = await ctx.req('GET', '/api/schedule/mine', { token: p1.accessToken });
+    assert.equal(p1Sched.status, 200);
+    const p1Items = p1Sched.data.items;
+    assert.ok(p1Items.some((i) => i.matchId === 1 && i.relation === 'PARTICIPANT' && i.participationStatus === 'CONFIRMED'));
+    assert.ok(p1Items.some((i) => i.matchId === 6 && i.relation === 'TEAM_BATTLE'));
+    const m7Item = p1Items.find((i) => i.matchId === 7);
+    assert.ok(m7Item);
+    assert.equal(m7Item.canReview, true);
+    assert.equal(m7Item.unreviewedCount, 2);
+
+    // 3. host1: 본인이 개설한 용병·팀 대결 매치(#1, #4, #5, #7)가 HOST 일정으로 조회되는지 확인
+    const host1 = await ctx.login('host1');
+    const h1Sched = await ctx.req('GET', '/api/schedule/mine', { token: host1.accessToken });
+    assert.equal(h1Sched.status, 200);
+    const h1Items = h1Sched.data.items;
+    assert.ok(h1Items.some((i) => i.matchId === 1 && i.relation === 'HOST'));
+    assert.ok(h1Items.some((i) => i.matchId === 5 && i.relation === 'HOST'));
+    const h1M7 = h1Items.find((i) => i.matchId === 7);
+    assert.ok(h1M7);
+    assert.equal(h1M7.canReview, true);
+    assert.equal(h1M7.unreviewedCount, 2); // player2는 이미 시드에서 평가, player1·player3 2명 남음
+  } finally {
+    await ctx.close();
+  }
+});
