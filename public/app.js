@@ -2577,8 +2577,28 @@ function setCreateMatchMode(type) {
   document.getElementById('maxPlayersLabel').textContent = type === 'TEAM_BATTLE' ? '경기 총 인원 (예: 5vs5 = 10)' : '모집 정원 (2~30명)';
 }
 
+function goHome() {
+  closeAllPopovers();
+  if (!document.getElementById('detailModal')?.classList.contains('hidden')) closeDetailModal();
+  if (!document.getElementById('authModal')?.classList.contains('hidden')) closeAuthModal();
+  if (!document.getElementById('scoutModal')?.classList.contains('hidden')) closeScoutModal();
+  if (!document.getElementById('createTeamModal')?.classList.contains('hidden')) closeCreateTeamModal();
+  if (!document.getElementById('myProfileModal')?.classList.contains('hidden')) closeMyProfileModal();
+  if (!document.getElementById('offersInboxModal')?.classList.contains('hidden')) closeOffersInboxModal();
+
+  state.heroManuallyToggled = true;
+  state.heroCompact = false;
+  syncHeroCompact();
+  switchView('matches');
+  resetMatchFilters();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 function bindEvents() {
-  document.getElementById('brandHome').addEventListener('click', () => switchView('matches'));
+  document.getElementById('brandHome').addEventListener('click', (e) => {
+    e.preventDefault();
+    goHome();
+  });
   document.querySelectorAll('.nav-item[data-view]').forEach((btn) => btn.addEventListener('click', () => switchView(btn.dataset.view)));
 
   document.getElementById('heroBattleBtn').addEventListener('click', () => {
