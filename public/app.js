@@ -299,7 +299,7 @@ function renderHeaderAndNav() {
 
   const statMySub = document.getElementById('statMySub');
   if (!state.user) {
-    authArea.innerHTML = `<button class="btn btn-login-nav" id="openAuthBtn">로그인 ↗</button>`;
+    authArea.innerHTML = `<button class="btn btn-login-nav" id="openAuthBtn">로그인</button>`;
     document.getElementById('openAuthBtn').addEventListener('click', openAuthModal);
     tabMine.classList.add('hidden');
     tabCreate.classList.add('hidden');
@@ -540,7 +540,7 @@ function renderHeroSpotlight(allMatches) {
           <span class="spotlight-kicker">Featured Match</span>
           <span class="tag tag-${featured.status}">${MATCH_STATUS_LABELS[featured.status]}</span>
         </div>
-        <h3 style="margin:0;color:#fff;">${escapeHtml(featured.title)}</h3>
+        <h3 style="margin:0;color:var(--ink);">${escapeHtml(featured.title)}</h3>
         <div class="spotlight-foot">
           <span class="num">${formatDateTime(featured.startTime)} · ${escapeHtml(featured.location)}</span>
           <span class="spot-link">참가하기 ${ICONS.arrowRight}</span>
@@ -677,7 +677,7 @@ async function loadMatches() {
 function renderMatches(matches) {
   const grid = document.getElementById('matchesGrid');
   const countLabel = document.getElementById('matchesCountLabel');
-  if (countLabel) countLabel.textContent = `${matches.length}개의 매치`;
+  if (countLabel) countLabel.textContent = `총 ${matches.length}개의 매치`;
 
   if (matches.length === 0) {
     grid.innerHTML = `<div class="empty-state">조건에 맞는 매치가 없습니다. 날짜나 필터를 변경해보세요.</div>`;
@@ -715,7 +715,7 @@ function renderMatches(matches) {
               <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
               <div class="card-cover-scrim"></div>
               <div class="cover-top">
-                <span class="cover-pill">팀 대결 · ${SPORT_LABELS[m.sport] || m.sport}</span>
+                <span class="cover-pill cover-pill-battle">팀 대결 · ${SPORT_LABELS[m.sport] || m.sport}</span>
                 <span class="tag tag-${m.status}">${MATCH_STATUS_LABELS[m.status]}</span>
               </div>
               <div class="cover-vs-overlay">
@@ -737,7 +737,7 @@ function renderMatches(matches) {
               </div>
               <div class="battle-card-foot">
                 <strong class="card-price-main num">팀당 ${formatWon(m.fee)}</strong>
-                <span class="card-cta-link">매치 보기 ↗</span>
+                <span class="card-cta-link card-cta-link-battle">대결 보기 ↗</span>
               </div>
             </div>
           </article>
