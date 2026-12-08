@@ -213,6 +213,8 @@ const state = {
   profiles: [],
   activeMatchId: null,
   detailTab: 'overview',
+  pitchFormation: null,
+  activePitchContext: null,
   heroCompact: false,
   heroManuallyToggled: false,
   highlightTeamId: null,
@@ -919,28 +921,180 @@ function renderMatches(matches) {
 }
 
 /* =================================================
-   FOTMOB-STYLE BROADCAST FUTSAL PITCH BOARD
+   FOTMOB-STYLE BROADCAST PITCH BOARD & FORMATIONS
 ================================================= */
-function computeTokenCoordinates(players, side) {
-  const posOrder = {
-    GK: 0, C: 0, BACK: 0,
-    FIXO: 1, DF: 1, PF: 1,
-    ALA: 2, MF: 2, PG: 2, SG: 2, ALL: 2, SINGLES: 2, FRONT: 2,
-    PIVO: 3, FW: 3, SF: 3,
-  };
-  const sorted = [...players].sort((a, b) => (posOrder[a.position] ?? 2) - (posOrder[b.position] ?? 2));
-  const total = sorted.length;
-  if (total === 0) return [];
-  return sorted.map((p, idx) => {
-    const tier = posOrder[p.position] ?? 2;
-    let x;
-    if (tier === 0) x = side === 'left' ? 11 : 89;
-    else if (tier === 1) x = side === 'left' ? 22 : 78;
-    else if (tier === 3) x = side === 'left' ? 41 : 59;
-    else x = side === 'left' ? 32 : 68;
-    const y = total === 1 ? 50 : 18 + ((idx / (total - 1)) * 64);
-    return { ...p, x, y };
+const FORMATION_OPTIONS_BY_SPORT = {
+  FUTSAL: [
+    { id: '1-2-1', label: '1-2-1 다이아몬드' },
+    { id: '2-2', label: '2-2 박스' },
+    { id: '3-1', label: '3-1 수비형' },
+    { id: 'auto', label: '포지션 자동' },
+  ],
+  SOCCER: [
+    { id: 'auto', label: '포지션 자동' },
+    { id: '3-3-2', label: '3-3-2 (9인)' },
+    { id: '4-3-3', label: '4-3-3' },
+  ],
+};
+
+// Left-half normalized slots (0..50 on X, 0..100 on Y); right-half mirrors X -> 100 - X
+const FORMATION_SLOTS = {
+  '1-2-1': [
+    { tier: 0, x: 9, y: 50 },
+    { tier: 1, x: 21.5, y: 50 },
+    { tier: 2, x: 32.5, y: 22 },
+    { tier: 2, x: 32.5, y: 78 },
+    { tier: 3, x: 43, y: 50 },
+  ],
+  '2-2': [
+    { tier: 0, x: 9, y: 50 },
+    { tier: 1, x: 23, y: 28 },
+    { tier: 1, x: 23, y: 72 },
+    { tier: 3, x: 40, y: 28 },
+    { tier: 3, x: 40, y: 72 },
+  ],
+  '3-1': [
+    { tier: 0, x: 9, y: 50 },
+    { tier: 1, x: 24, y: 20 },
+    { tier: 1, x: 20.5, y: 50 },
+    { tier: 1, x: 24, y: 80 },
+    { tier: 3, x: 41.5, y: 50 },
+  ],
+  '3-3-2': [
+    { tier: 0, x: 8.5, y: 50 },
+    { tier: 1, x: 19.5, y: 20 },
+    { tier: 1, x: 18.5, y: 50 },
+    { tier: 1, x: 19.5, y: 80 },
+    { tier: 2, x: 31.5, y: 20 },
+    { tier: 2, x: 31, y: 50 },
+    { tier: 2, x: 31.5, y: 80 },
+    { tier: 3, x: 43, y: 31 },
+    { tier: 3, x: 43, y: 69 },
+  ],
+  '4-3-3': [
+    { tier: 0, x: 8, y: 50 },
+    { tier: 1, x: 19, y: 16 },
+    { tier: 1, x: 17.5, y: 39 },
+    { tier: 1, x: 17.5, y: 61 },
+    { tier: 1, x: 19, y: 84 },
+    { tier: 2, x: 31, y: 22 },
+    { tier: 2, x: 30, y: 50 },
+    { tier: 2, x: 31, y: 78 },
+    { tier: 3, x: 43, y: 20 },
+    { tier: 3, x: 44, y: 50 },
+    { tier: 3, x: 43, y: 80 },
+  ],
+};
+
+function getPositionTier(position, sport) {
+  if (sport === 'BASKETBALL') {
+    if (position === 'C' || position === 'PF') return 1;
+    if (position === 'SG' || position === 'SF') return 2;
+    return 3; // PG, ALL
+  }
+  if (sport === 'BADMINTON') {
+    if (position === 'BACK') return 1;
+    if (position === 'FRONT') return 3;
+    return 2; // SINGLES, ALL
+  }
+  if (position === 'GK') return 0;
+  if (position === 'FIXO' || position === 'DF') return 1;
+  if (position === 'PIVO' || position === 'FW') return 3;
+  return 2; // ALA, MF, ALL
+}
+
+function getSymmetricYPositions(count) {
+  if (count <= 1) return [50];
+  if (count === 2) return [28, 72];
+  if (count === 3) return [21, 50, 79];
+  if (count === 4) return [16, 39, 61, 84];
+  return Array.from({ length: count }, (_, i) => Math.round(15 + (i / (count - 1)) * 70));
+}
+
+function getDefaultFormation(sport) {
+  if (sport === 'FUTSAL') return '1-2-1';
+  return 'auto';
+}
+
+function computeFormationLayout(players, side, sport, formationId = 'auto') {
+  if (!players || players.length === 0) return { starters: [], bench: [] };
+
+  const mirrorX = (x) => (side === 'left' ? x : Math.round((100 - x) * 10) / 10);
+  const presetSlots = FORMATION_SLOTS[formationId];
+
+  // Preset slot-based placement (1-2-1, 2-2, 3-1, 3-3-2, 4-3-3)
+  if (presetSlots) {
+    const remainingPlayers = players.map((p, idx) => ({
+      ...p,
+      _tier: getPositionTier(p.position, sport),
+      _origIdx: idx,
+    }));
+    const slots = presetSlots.map((s, idx) => ({ ...s, _slotIdx: idx, assigned: null }));
+
+    // Pass 1: exact tier match (e.g. GK -> GK slot, FIXO -> DEF, ALA -> MID, PIVO -> FWD)
+    for (const slot of slots) {
+      const matchIdx = remainingPlayers.findIndex((p) => p._tier === slot.tier);
+      if (matchIdx !== -1) {
+        slot.assigned = remainingPlayers.splice(matchIdx, 1)[0];
+      }
+    }
+
+    // Pass 2: assign remaining players by closest tactical tier
+    for (const slot of slots) {
+      if (slot.assigned || remainingPlayers.length === 0) continue;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < remainingPlayers.length; i += 1) {
+        const dist = Math.abs(remainingPlayers[i]._tier - slot.tier);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      slot.assigned = remainingPlayers.splice(bestIdx, 1)[0];
+    }
+
+    const starters = slots
+      .filter((s) => s.assigned)
+      .map((s) => ({
+        ...s.assigned,
+        x: mirrorX(s.x),
+        y: s.y,
+        isGkSlot: s.tier === 0 || s.assigned.position === 'GK',
+      }));
+    return { starters, bench: remainingPlayers };
+  }
+
+  // Auto line-by-line centered symmetry (FotMob / SofaScore style)
+  const lineXByTier =
+    sport === 'BASKETBALL'
+      ? { 1: 15, 2: 29, 3: 41.5 }
+      : sport === 'BADMINTON'
+        ? { 1: 17.5, 2: 28, 3: 39 }
+        : { 0: 9, 1: 21, 2: 32.5, 3: 43 };
+
+  const grouped = new Map();
+  players.forEach((p, idx) => {
+    const tier = getPositionTier(p.position, sport);
+    if (!grouped.has(tier)) grouped.set(tier, []);
+    grouped.get(tier).push({ ...p, _origIdx: idx });
   });
+
+  const starters = [];
+  for (const tier of [...grouped.keys()].sort((a, b) => a - b)) {
+    const list = grouped.get(tier);
+    const ys = getSymmetricYPositions(list.length);
+    const baseX = lineXByTier[tier] ?? 32;
+    list.forEach((p, i) => {
+      starters.push({
+        ...p,
+        x: mirrorX(baseX),
+        y: ys[i],
+        isGkSlot: tier === 0 || p.position === 'GK',
+      });
+    });
+  }
+  return { starters, bench: [] };
 }
 
 function buildPitchBoardHtml({ match, participations, homeTeamMembers, awayTeamMembers }) {
@@ -950,22 +1104,51 @@ function buildPitchBoardHtml({ match, participations, homeTeamMembers, awayTeamM
   if (match.matchType === 'TEAM_BATTLE') {
     leftName = match.homeTeamName || 'HOME';
     leftColor = match.homeTeamColor || '#e11d48';
-    leftPlayers = (homeTeamMembers || []).map((m) => ({ name: m.userName, position: m.position || 'ALL' }));
+    leftPlayers = (homeTeamMembers || []).map((m, i) => ({
+      key: `L-${m.userId || i}`,
+      name: m.userName,
+      position: m.position || 'ALL',
+    }));
     rightName = match.awayTeamName || '도전자 모집 중';
     rightColor = match.awayTeamColor || '#2563eb';
-    rightPlayers = (awayTeamMembers || []).map((m) => ({ name: m.userName, position: m.position || 'ALL' }));
+    rightPlayers = (awayTeamMembers || []).map((m, i) => ({
+      key: `R-${m.userId || i}`,
+      name: m.userName,
+      position: m.position || 'ALL',
+    }));
   } else {
     const active = (participations || []).filter((p) => ['CONFIRMED', 'ATTENDED'].includes(p.status));
     leftName = 'RED 팀 (A)';
     leftColor = '#e11d48';
     rightName = 'BLUE 팀 (B)';
     rightColor = '#2563eb';
-    leftPlayers = active.filter((p) => p.team === 'A').map((p) => ({ name: p.userName, position: p.position }));
-    rightPlayers = active.filter((p) => p.team === 'B').map((p) => ({ name: p.userName, position: p.position }));
+    leftPlayers = active
+      .filter((p) => p.team === 'A')
+      .map((p, i) => ({ key: `L-${p.userId || i}`, name: p.userName, position: p.position }));
+    rightPlayers = active
+      .filter((p) => p.team === 'B')
+      .map((p, i) => ({ key: `R-${p.userId || i}`, name: p.userName, position: p.position }));
   }
 
-  const leftTokens = computeTokenCoordinates(leftPlayers, 'left');
-  const rightTokens = computeTokenCoordinates(rightPlayers, 'right');
+  const formOptions = FORMATION_OPTIONS_BY_SPORT[match.sport] || null;
+  const activeFormation =
+    formOptions && formOptions.some((f) => f.id === state.pitchFormation)
+      ? state.pitchFormation
+      : getDefaultFormation(match.sport);
+  state.pitchFormation = activeFormation;
+  state.activePitchContext = {
+    sport: match.sport,
+    leftName,
+    leftColor,
+    leftPlayers,
+    rightName,
+    rightColor,
+    rightPlayers,
+  };
+
+  const leftLayout = computeFormationLayout(leftPlayers, 'left', match.sport, activeFormation);
+  const rightLayout = computeFormationLayout(rightPlayers, 'right', match.sport, activeFormation);
+
   const centerScore =
     match.scoreA !== null && match.scoreB !== null
       ? `<div class="ph-score">${match.scoreA} : ${match.scoreB}</div>`
@@ -975,15 +1158,46 @@ function buildPitchBoardHtml({ match, participations, homeTeamMembers, awayTeamM
     tokens
       .map(
         (t) => `
-        <div class="player-token" style="left:${t.x}%; top:${t.y}%;">
-          <div class="token-disc" style="--kit:${escapeHtml(kitColor)}">${escapeHtml(POSITION_SHORT_LABELS[t.position] || t.position)}</div>
+        <div class="player-token" data-token-key="${escapeHtml(t.key)}" style="left:${t.x}%; top:${t.y}%;">
+          <div class="token-disc ${t.isGkSlot ? 'is-gk' : ''}" style="--kit:${escapeHtml(kitColor)}">${escapeHtml(POSITION_SHORT_LABELS[t.position] || t.position)}</div>
           <div class="token-name">${escapeHtml(t.name.split(' ')[0])}</div>
         </div>`
       )
       .join('');
 
+  const renderBenchHtml = (lBench, rBench) => {
+    if (lBench.length === 0 && rBench.length === 0) return '';
+    const chips = (arr) =>
+      arr
+        .map((p) => `<span class="bench-chip">${escapeHtml(POSITION_SHORT_LABELS[p.position] || p.position)} ${escapeHtml(p.name.split(' ')[0])}</span>`)
+        .join('');
+    return `
+      <div class="pitch-bench" id="pitchBenchBar">
+        <div class="pitch-bench-side">
+          <strong>교체 벤치</strong>
+          ${lBench.length ? chips(lBench) : '<span class="muted">-</span>'}
+        </div>
+        ${rBench.length ? `<div class="pitch-bench-side">${chips(rBench)}</div>` : ''}
+      </div>`;
+  };
+
+  const formationBarHtml = formOptions
+    ? `
+      <div class="pitch-formation-bar" id="pitchFormationBar">
+        <span class="pitch-form-label">포메이션 전환</span>
+        <div class="pitch-form-pills" role="tablist">
+          ${formOptions
+            .map(
+              (f) =>
+                `<button type="button" class="pitch-form-btn ${f.id === activeFormation ? 'active' : ''}" data-formation="${f.id}">${f.label}</button>`
+            )
+            .join('')}
+        </div>
+      </div>`
+    : '';
+
   const emptyOverlay =
-    leftTokens.length === 0 && rightTokens.length === 0
+    leftLayout.starters.length === 0 && rightLayout.starters.length === 0
       ? `<div class="pitch-empty">아직 팀 배정 전입니다. 호스트가 포지션 균형 A/B 팀 배정을 실행하면 코트에 라인업이 표시됩니다.</div>`
       : '';
 
@@ -1008,7 +1222,7 @@ function buildPitchBoardHtml({ match, participations, homeTeamMembers, awayTeamM
           </div>
         </div>
       </div>
-
+      ${formationBarHtml}
       <div class="pitch-stage">
         <svg class="pitch-svg" viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
           <rect width="800" height="450" fill="#187243"/>
@@ -1028,14 +1242,80 @@ function buildPitchBoardHtml({ match, participations, homeTeamMembers, awayTeamM
           <path d="M 662 175 A 54 54 0 0 0 662 275" fill="none" stroke="rgba(255,255,255,0.62)" stroke-width="2"/>
           <rect x="772" y="182" width="14" height="86" fill="rgba(255,255,255,0.16)" stroke="#ffffff" stroke-width="2"/>
         </svg>
-        <div class="pitch-tokens">
-          ${renderTokens(leftTokens, leftColor)}
-          ${renderTokens(rightTokens, rightColor)}
+        <div class="pitch-tokens" id="pitchTokensLayer">
+          ${renderTokens(leftLayout.starters, leftColor)}
+          ${renderTokens(rightLayout.starters, rightColor)}
         </div>
         ${emptyOverlay}
       </div>
+      <div id="pitchBenchContainer">${renderBenchHtml(leftLayout.bench, rightLayout.bench)}</div>
     </div>
   `;
+}
+
+function applyPitchFormation(formationId) {
+  const ctx = state.activePitchContext;
+  const layer = document.getElementById('pitchTokensLayer');
+  if (!ctx || !layer) return;
+
+  state.pitchFormation = formationId;
+  document.querySelectorAll('#pitchFormationBar .pitch-form-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.formation === formationId);
+  });
+
+  const leftLayout = computeFormationLayout(ctx.leftPlayers, 'left', ctx.sport, formationId);
+  const rightLayout = computeFormationLayout(ctx.rightPlayers, 'right', ctx.sport, formationId);
+  const allStarters = [
+    ...leftLayout.starters.map((t) => ({ ...t, kitColor: ctx.leftColor })),
+    ...rightLayout.starters.map((t) => ({ ...t, kitColor: ctx.rightColor })),
+  ];
+
+  // Smoothly glide existing tokens in-place; recreate only if starter membership changed
+  const existingMap = new Map();
+  layer.querySelectorAll('.player-token[data-token-key]').forEach((el) => {
+    existingMap.set(el.dataset.tokenKey, el);
+  });
+  const canGlideInPlace =
+    existingMap.size === allStarters.length && allStarters.every((t) => existingMap.has(t.key));
+
+  if (canGlideInPlace) {
+    for (const t of allStarters) {
+      const el = existingMap.get(t.key);
+      el.style.left = `${t.x}%`;
+      el.style.top = `${t.y}%`;
+      el.querySelector('.token-disc')?.classList.toggle('is-gk', Boolean(t.isGkSlot));
+    }
+  } else {
+    layer.innerHTML = allStarters
+      .map(
+        (t) => `
+        <div class="player-token" data-token-key="${escapeHtml(t.key)}" style="left:${t.x}%; top:${t.y}%;">
+          <div class="token-disc ${t.isGkSlot ? 'is-gk' : ''}" style="--kit:${escapeHtml(t.kitColor)}">${escapeHtml(POSITION_SHORT_LABELS[t.position] || t.position)}</div>
+          <div class="token-name">${escapeHtml(t.name.split(' ')[0])}</div>
+        </div>`
+      )
+      .join('');
+  }
+
+  const benchHost = document.getElementById('pitchBenchContainer');
+  if (benchHost) {
+    if (leftLayout.bench.length === 0 && rightLayout.bench.length === 0) {
+      benchHost.innerHTML = '';
+    } else {
+      const chips = (arr) =>
+        arr
+          .map((p) => `<span class="bench-chip">${escapeHtml(POSITION_SHORT_LABELS[p.position] || p.position)} ${escapeHtml(p.name.split(' ')[0])}</span>`)
+          .join('');
+      benchHost.innerHTML = `
+        <div class="pitch-bench" id="pitchBenchBar">
+          <div class="pitch-bench-side">
+            <strong>교체 벤치</strong>
+            ${leftLayout.bench.length ? chips(leftLayout.bench) : '<span class="muted">-</span>'}
+          </div>
+          ${rightLayout.bench.length ? `<div class="pitch-bench-side">${chips(rightLayout.bench)}</div>` : ''}
+        </div>`;
+    }
+  }
 }
 
 /* =================================================
@@ -1043,6 +1323,9 @@ function buildPitchBoardHtml({ match, participations, homeTeamMembers, awayTeamM
 ================================================= */
 async function openMatchDetail(matchId, preferredTab = null) {
   const isNewMatch = state.activeMatchId !== matchId;
+  if (isNewMatch) {
+    state.pitchFormation = null;
+  }
   if (preferredTab) {
     state.detailTab = preferredTab;
   } else if (isNewMatch) {
@@ -1659,6 +1942,9 @@ function renderMatchDetail(data) {
 function bindDetailEvents(match) {
   document.getElementById('detailLoginBtn')?.addEventListener('click', () => { closeDetailModal(); openAuthModal(); });
   document.getElementById('detailGoScoutBtn')?.addEventListener('click', () => { closeDetailModal(); switchView('scout'); });
+  document.querySelectorAll('#pitchFormationBar .pitch-form-btn').forEach((btn) => {
+    btn.addEventListener('click', () => applyPitchFormation(btn.dataset.formation));
+  });
 
   let currentJoinMode = document.querySelector('#joinModeTabs .join-mode-btn.active')?.dataset.joinMode || 'solo';
   document.querySelectorAll('#joinModeTabs .join-mode-btn').forEach((btn) => {
