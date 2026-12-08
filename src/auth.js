@@ -3,6 +3,7 @@ import { scryptSync, timingSafeEqual } from 'node:crypto';
 import { hashPassword } from './db.js';
 import { AppError, badInput, conflict, unauthorized } from './errors.js';
 import { ALL_POSITIONS_SET } from './sports.js';
+import { clampMannerTemp, getMannerGrade } from './reviews.js';
 
 const ISSUER = 'matchup-service';
 const AUDIENCE = 'matchup-web';
@@ -10,6 +11,7 @@ const ALLOWED_SIGNUP_ROLES = new Set(['PLAYER', 'HOST']);
 
 export function toPublicUser(row) {
   if (!row) return null;
+  const mannerTemp = clampMannerTemp(row.manner_temp ?? 36.5);
   return {
     id: row.id,
     username: row.username,
@@ -18,6 +20,8 @@ export function toPublicUser(row) {
     position: row.position,
     noShowCount: row.no_show_count,
     penaltyActive: Boolean(row.penalty_active),
+    mannerTemp,
+    mannerGrade: getMannerGrade(mannerTemp),
     createdAt: row.created_at,
   };
 }

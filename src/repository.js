@@ -1,4 +1,41 @@
 import { toPublicUser } from './auth.js';
+import { ALL_TAG_LABELS, clampMannerTemp, getMannerGrade } from './reviews.js';
+
+function parseTagList(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapPlayerReview(row) {
+  if (!row) return null;
+  const skillTags = parseTagList(row.skill_tags);
+  const mannerTags = parseTagList(row.manner_tags);
+  return {
+    id: row.id,
+    matchId: row.match_id,
+    matchTitle: row.match_title ?? undefined,
+    matchSport: row.match_sport ?? undefined,
+    matchStartTime: row.match_start_time ?? undefined,
+    reviewerId: row.reviewer_id,
+    reviewerName: row.reviewer_name ?? undefined,
+    reviewerUsername: row.reviewer_username ?? undefined,
+    revieweeId: row.reviewee_id,
+    revieweeName: row.reviewee_name ?? undefined,
+    revieweeUsername: row.reviewee_username ?? undefined,
+    sentiment: row.sentiment,
+    skillRating: row.skill_rating,
+    skillTags,
+    mannerTags,
+    comment: row.comment || '',
+    tempDelta: Number(row.temp_delta ?? 0),
+    createdAt: row.created_at,
+  };
+}
 
 function mapTeam(row) {
   if (!row) return null;
@@ -75,6 +112,7 @@ function mapMatch(row) {
     confirmedCount: row.confirmed_count,
     waitlistCount: row.waitlist_count ?? 0,
     pendingChallengeCount: row.pending_challenge_count ?? 0,
+    reviewCount: row.review_count ?? 0,
     status: row.status,
     scoreA: row.score_a ?? null,
     scoreB: row.score_b ?? null,
@@ -95,6 +133,7 @@ function mapParticipation(row) {
     userName: row.user_name ?? undefined,
     userNoShowCount: row.user_no_show_count ?? undefined,
     userPenaltyActive: row.user_penalty_active !== undefined ? Boolean(row.user_penalty_active) : undefined,
+    userMannerTemp: row.user_manner_temp !== undefined ? clampMannerTemp(row.user_manner_temp) : undefined,
     matchTitle: row.match_title ?? undefined,
     matchSport: row.match_sport ?? undefined,
     matchLocation: row.match_location ?? undefined,
@@ -159,6 +198,7 @@ function mapAuditLog(row) {
 
 function mapProfile(row) {
   if (!row) return null;
+  const mannerTemp = clampMannerTemp(row.manner_temp ?? 36.5);
   return {
     id: row.id,
     userId: row.user_id,
@@ -167,7 +207,13 @@ function mapProfile(row) {
     userRole: row.user_role,
     noShowCount: row.no_show_count,
     penaltyActive: Boolean(row.penalty_active),
+    mannerTemp,
+    mannerGrade: getMannerGrade(mannerTemp),
     attendedCount: row.attended_count ?? 0,
+    reviewCount: row.review_count ?? 0,
+    pomCount: row.pom_count ?? 0,
+    avgSkillRating: row.avg_skill_rating != null ? Math.round(Number(row.avg_skill_rating) * 10) / 10 : null,
+    topTags: row.topTags ?? [],
     sport: row.sport,
     position: row.position,
     skillLevel: row.skill_level,
@@ -213,7 +259,8 @@ const MATCH_SELECT_SQL = `
          at.name AS away_team_name, at.color AS away_team_color,
          at.wins AS away_wins, at.draws AS away_draws, at.losses AS away_losses,
          (SELECT COUNT(*) FROM participations p WHERE p.match_id = m.id AND p.status = 'WAITLISTED') AS waitlist_count,
-         (SELECT COUNT(*) FROM match_challenges c WHERE c.match_id = m.id AND c.status = 'PENDING') AS pending_challenge_count
+         (SELECT COUNT(*) FROM match_challenges c WHERE c.match_id = m.id AND c.status = 'PENDING') AS pending_challenge_count,
+         (SELECT COUNT(*) FROM player_reviews r WHERE r.match_id = m.id) AS review_count
   FROM matches m
   JOIN users u ON u.id = m.host_id
   LEFT JOIN teams ht ON ht.id = m.home_team_id
@@ -251,6 +298,14 @@ export function createRepository(db) {
 
     resetPenalty(userId) {
       db.prepare('UPDATE users SET no_show_count = 0, penalty_active = 0 WHERE id = ?').run(userId);
+      return this.getUserById(userId);
+    },
+
+    adjustUserMannerTemp(userId, delta) {
+      const row = db.prepare('SELECT manner_temp FROM users WHERE id = ?').get(userId);
+      if (!row) return null;
+      const nextTemp = clampMannerTemp(Number(row.manner_temp ?? 36.5) + Number(delta || 0));
+      db.prepare('UPDATE users SET manner_temp = ? WHERE id = ?').run(nextTemp, userId);
       return this.getUserById(userId);
     },
 
@@ -537,7 +592,7 @@ export function createRepository(db) {
       const rows = db
         .prepare(`
           SELECT p.*, u.username, u.name AS user_name, u.no_show_count AS user_no_show_count,
-                 u.penalty_active AS user_penalty_active
+                 u.penalty_active AS user_penalty_active, u.manner_temp AS user_manner_temp
           FROM participations p
           JOIN users u ON u.id = p.user_id
           WHERE p.match_id = ?
@@ -833,6 +888,32 @@ export function createRepository(db) {
     },
 
     // --- Mercenary Profiles (FA Resume) & Scout Offers ---
+    getUserTopPraiseTags(userId, limit = 4) {
+      const rows = db
+        .prepare(`
+          SELECT skill_tags, manner_tags
+          FROM player_reviews
+          WHERE reviewee_id = ? AND sentiment = 'GOOD'
+        `)
+        .all(userId);
+      const counts = new Map();
+      for (const row of rows) {
+        for (const code of parseTagList(row.skill_tags)) {
+          const prev = counts.get(code) || { code, label: ALL_TAG_LABELS[code] || code, category: 'SKILL', count: 0 };
+          prev.count += 1;
+          counts.set(code, prev);
+        }
+        for (const code of parseTagList(row.manner_tags)) {
+          const prev = counts.get(code) || { code, label: ALL_TAG_LABELS[code] || code, category: 'MANNER', count: 0 };
+          prev.count += 1;
+          counts.set(code, prev);
+        }
+      }
+      return Array.from(counts.values())
+        .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code))
+        .slice(0, limit);
+    },
+
     listProfiles({ sport, position, search, includePaused = false } = {}) {
       const clauses = [];
       const params = [];
@@ -856,43 +937,52 @@ export function createRepository(db) {
       const rows = db
         .prepare(`
           SELECT mp.*, u.username, u.name AS user_name, u.role AS user_role,
-                 u.no_show_count, u.penalty_active,
-                 (SELECT COUNT(*) FROM participations p WHERE p.user_id = mp.user_id AND p.status = 'ATTENDED') AS attended_count
+                 u.no_show_count, u.penalty_active, u.manner_temp,
+                 (SELECT COUNT(*) FROM participations p WHERE p.user_id = mp.user_id AND p.status = 'ATTENDED') AS attended_count,
+                 (SELECT COUNT(*) FROM player_reviews r WHERE r.reviewee_id = mp.user_id) AS review_count,
+                 (SELECT COUNT(*) FROM match_pom_votes v WHERE v.nominee_id = mp.user_id) AS pom_count,
+                 (SELECT AVG(r.skill_rating) FROM player_reviews r WHERE r.reviewee_id = mp.user_id) AS avg_skill_rating
           FROM mercenary_profiles mp
           JOIN users u ON u.id = mp.user_id
           ${where}
-          ORDER BY u.penalty_active ASC, u.no_show_count ASC, mp.updated_at DESC, mp.id DESC
+          ORDER BY u.penalty_active ASC, u.manner_temp DESC, u.no_show_count ASC, mp.updated_at DESC, mp.id DESC
         `)
         .all(...params);
-      return rows.map(mapProfile);
+      return rows.map((r) => mapProfile({ ...r, topTags: this.getUserTopPraiseTags(r.user_id, 3) }));
     },
 
     getProfileById(profileId) {
       const row = db
         .prepare(`
           SELECT mp.*, u.username, u.name AS user_name, u.role AS user_role,
-                 u.no_show_count, u.penalty_active,
-                 (SELECT COUNT(*) FROM participations p WHERE p.user_id = mp.user_id AND p.status = 'ATTENDED') AS attended_count
+                 u.no_show_count, u.penalty_active, u.manner_temp,
+                 (SELECT COUNT(*) FROM participations p WHERE p.user_id = mp.user_id AND p.status = 'ATTENDED') AS attended_count,
+                 (SELECT COUNT(*) FROM player_reviews r WHERE r.reviewee_id = mp.user_id) AS review_count,
+                 (SELECT COUNT(*) FROM match_pom_votes v WHERE v.nominee_id = mp.user_id) AS pom_count,
+                 (SELECT AVG(r.skill_rating) FROM player_reviews r WHERE r.reviewee_id = mp.user_id) AS avg_skill_rating
           FROM mercenary_profiles mp
           JOIN users u ON u.id = mp.user_id
           WHERE mp.id = ?
         `)
         .get(profileId);
-      return mapProfile(row);
+      return row ? mapProfile({ ...row, topTags: this.getUserTopPraiseTags(row.user_id, 3) }) : null;
     },
 
     getProfileByUserId(userId) {
       const row = db
         .prepare(`
           SELECT mp.*, u.username, u.name AS user_name, u.role AS user_role,
-                 u.no_show_count, u.penalty_active,
-                 (SELECT COUNT(*) FROM participations p WHERE p.user_id = mp.user_id AND p.status = 'ATTENDED') AS attended_count
+                 u.no_show_count, u.penalty_active, u.manner_temp,
+                 (SELECT COUNT(*) FROM participations p WHERE p.user_id = mp.user_id AND p.status = 'ATTENDED') AS attended_count,
+                 (SELECT COUNT(*) FROM player_reviews r WHERE r.reviewee_id = mp.user_id) AS review_count,
+                 (SELECT COUNT(*) FROM match_pom_votes v WHERE v.nominee_id = mp.user_id) AS pom_count,
+                 (SELECT AVG(r.skill_rating) FROM player_reviews r WHERE r.reviewee_id = mp.user_id) AS avg_skill_rating
           FROM mercenary_profiles mp
           JOIN users u ON u.id = mp.user_id
           WHERE mp.user_id = ?
         `)
         .get(userId);
-      return mapProfile(row);
+      return row ? mapProfile({ ...row, topTags: this.getUserTopPraiseTags(row.user_id, 3) }) : null;
     },
 
     upsertProfile({ userId, sport, position, skillLevel, preferredFoot, region, availableTime, bio, status = 'OPEN' }) {
@@ -1014,6 +1104,169 @@ export function createRepository(db) {
         WHERE id = ?
       `).run(status, offerId);
       return this.getScoutOfferById(offerId);
+    },
+
+    // --- Player Reviews, POM Votes & Manner Reputation ---
+    findPlayerReview(matchId, reviewerId, revieweeId) {
+      const row = db
+        .prepare(`
+          SELECT r.*, ru.name AS reviewer_name, ru.username AS reviewer_username,
+                 eu.name AS reviewee_name, eu.username AS reviewee_username
+          FROM player_reviews r
+          JOIN users ru ON ru.id = r.reviewer_id
+          JOIN users eu ON eu.id = r.reviewee_id
+          WHERE r.match_id = ? AND r.reviewer_id = ? AND r.reviewee_id = ?
+        `)
+        .get(matchId, reviewerId, revieweeId);
+      return mapPlayerReview(row);
+    },
+
+    insertPlayerReview({ matchId, reviewerId, revieweeId, sentiment, skillRating, skillTags, mannerTags, comment, tempDelta }) {
+      const info = db
+        .prepare(`
+          INSERT INTO player_reviews (match_id, reviewer_id, reviewee_id, sentiment, skill_rating, skill_tags, manner_tags, comment, temp_delta)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          matchId,
+          reviewerId,
+          revieweeId,
+          sentiment,
+          skillRating,
+          JSON.stringify(skillTags || []),
+          JSON.stringify(mannerTags || []),
+          comment || '',
+          tempDelta
+        );
+      const row = db
+        .prepare(`
+          SELECT r.*, ru.name AS reviewer_name, ru.username AS reviewer_username,
+                 eu.name AS reviewee_name, eu.username AS reviewee_username
+          FROM player_reviews r
+          JOIN users ru ON ru.id = r.reviewer_id
+          JOIN users eu ON eu.id = r.reviewee_id
+          WHERE r.id = ?
+        `)
+        .get(Number(info.lastInsertRowid));
+      return mapPlayerReview(row);
+    },
+
+    listMatchReviews(matchId) {
+      const rows = db
+        .prepare(`
+          SELECT r.*, ru.name AS reviewer_name, ru.username AS reviewer_username,
+                 eu.name AS reviewee_name, eu.username AS reviewee_username
+          FROM player_reviews r
+          JOIN users ru ON ru.id = r.reviewer_id
+          JOIN users eu ON eu.id = r.reviewee_id
+          WHERE r.match_id = ?
+          ORDER BY r.id DESC
+        `)
+        .all(matchId);
+      return rows.map(mapPlayerReview);
+    },
+
+    findPomVote(matchId, voterId) {
+      return db
+        .prepare('SELECT * FROM match_pom_votes WHERE match_id = ? AND voter_id = ?')
+        .get(matchId, voterId) || null;
+    },
+
+    insertPomVote({ matchId, voterId, nomineeId }) {
+      const info = db
+        .prepare('INSERT INTO match_pom_votes (match_id, voter_id, nominee_id) VALUES (?, ?, ?)')
+        .run(matchId, voterId, nomineeId);
+      return db.prepare('SELECT * FROM match_pom_votes WHERE id = ?').get(Number(info.lastInsertRowid));
+    },
+
+    getMatchPomSummary(matchId, viewerUserId = null) {
+      const tallyRows = db
+        .prepare(`
+          SELECT v.nominee_id AS user_id, u.name AS user_name, u.username,
+                 p.position, COUNT(*) AS votes
+          FROM match_pom_votes v
+          JOIN users u ON u.id = v.nominee_id
+          LEFT JOIN participations p ON p.match_id = v.match_id AND p.user_id = v.nominee_id
+          WHERE v.match_id = ?
+          GROUP BY v.nominee_id
+          ORDER BY votes DESC, v.nominee_id ASC
+        `)
+        .all(matchId);
+      const tally = tallyRows.map((r) => ({
+        userId: r.user_id,
+        userName: r.user_name,
+        username: r.username,
+        position: r.position || 'ALL',
+        votes: r.votes,
+      }));
+      const totalVotes = tally.reduce((acc, item) => acc + item.votes, 0);
+      const maxVotes = tally.length > 0 ? tally[0].votes : 0;
+      const leaders = maxVotes > 0 ? tally.filter((item) => item.votes === maxVotes) : [];
+      const myVote = viewerUserId ? this.findPomVote(matchId, viewerUserId) : null;
+      return {
+        totalVotes,
+        leaders,
+        tally,
+        myVoteNomineeId: myVote ? myVote.nominee_id : null,
+      };
+    },
+
+    getUserReputation(userId) {
+      const user = this.getUserById(userId);
+      if (!user) return null;
+
+      const attendedCount = db
+        .prepare("SELECT COUNT(*) AS n FROM participations WHERE user_id = ? AND status = 'ATTENDED'")
+        .get(userId).n;
+      const recordedTotal = attendedCount + user.noShowCount;
+      const attendanceRate = recordedTotal > 0 ? Math.round((attendedCount / recordedTotal) * 100) : 100;
+
+      const reviewStats = db
+        .prepare(`
+          SELECT COUNT(*) AS total,
+                 SUM(CASE WHEN sentiment = 'GOOD' THEN 1 ELSE 0 END) AS good_count,
+                 SUM(CASE WHEN sentiment = 'BAD' THEN 1 ELSE 0 END) AS bad_count,
+                 AVG(skill_rating) AS avg_skill
+          FROM player_reviews
+          WHERE reviewee_id = ?
+        `)
+        .get(userId);
+      const pomCount = db
+        .prepare('SELECT COUNT(*) AS n FROM match_pom_votes WHERE nominee_id = ?')
+        .get(userId).n;
+
+      const recentReviewRows = db
+        .prepare(`
+          SELECT r.*, ru.name AS reviewer_name, ru.username AS reviewer_username,
+                 eu.name AS reviewee_name, eu.username AS reviewee_username,
+                 m.title AS match_title, m.sport AS match_sport, m.start_time AS match_start_time
+          FROM player_reviews r
+          JOIN users ru ON ru.id = r.reviewer_id
+          JOIN users eu ON eu.id = r.reviewee_id
+          JOIN matches m ON m.id = r.match_id
+          WHERE r.reviewee_id = ?
+          ORDER BY r.id DESC
+          LIMIT 6
+        `)
+        .all(userId);
+
+      return {
+        userId: user.id,
+        name: user.name,
+        username: user.username,
+        mannerTemp: user.mannerTemp,
+        mannerGrade: user.mannerGrade,
+        attendedCount,
+        noShowCount: user.noShowCount,
+        attendanceRate,
+        reviewCount: reviewStats.total || 0,
+        goodReviewCount: reviewStats.good_count || 0,
+        badReviewCount: reviewStats.bad_count || 0,
+        avgSkillRating: reviewStats.avg_skill != null ? Math.round(Number(reviewStats.avg_skill) * 10) / 10 : null,
+        pomCount,
+        topTags: this.getUserTopPraiseTags(userId, 5),
+        recentReviews: recentReviewRows.map(mapPlayerReview),
+      };
     },
   };
 }

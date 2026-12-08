@@ -95,10 +95,18 @@ export function createApp(db, options = {}) {
   app.get('/api/me', auth.requireAuth, (req, res) => {
     const myTeams = repo.listUserTeams(req.user.id);
     const myProfile = repo.getProfileByUserId(req.user.id);
+    const myReputation = repo.getUserReputation(req.user.id);
     const pendingOffersCount = repo
       .listReceivedScoutOffers(req.user.id)
       .filter((o) => o.status === 'PENDING').length;
-    res.json({ user: req.user, myTeams, myProfile, pendingOffersCount });
+    res.json({ user: req.user, myTeams, myProfile, myReputation, pendingOffersCount });
+  });
+
+  app.get('/api/users/:id/reputation', auth.optionalAuth, (req, res) => {
+    const userId = parsePositiveInt(req.params.id, '사용자 ID');
+    const reputation = repo.getUserReputation(userId);
+    if (!reputation) throw notFound('사용자');
+    res.json({ reputation });
   });
 
   // Admin: users & penalty
@@ -184,6 +192,11 @@ export function createApp(db, options = {}) {
     const homeTeamMembers = match.homeTeamId ? repo.listTeamMembers(match.homeTeamId) : [];
     const awayTeamMembers = match.awayTeamId ? repo.listTeamMembers(match.awayTeamId) : [];
     const logs = repo.listAuditLogsByMatch(matchId);
+    const reviews = repo.listMatchReviews(matchId);
+    const pomSummary = repo.getMatchPomSummary(matchId, req.user?.id || null);
+    const myReviewedUserIds = req.user
+      ? reviews.filter((r) => r.reviewerId === req.user.id).map((r) => r.revieweeId)
+      : [];
     const myParticipation = req.user
       ? participations.find((p) => p.userId === req.user.id) || null
       : null;
@@ -195,6 +208,9 @@ export function createApp(db, options = {}) {
       homeTeamMembers,
       awayTeamMembers,
       myParticipation,
+      reviews,
+      pomSummary,
+      myReviewedUserIds,
       logs,
     });
   });
@@ -227,6 +243,31 @@ export function createApp(db, options = {}) {
   app.post('/api/matches/:id/cancel', auth.requireAuth, (req, res) => {
     const matchId = parsePositiveInt(req.params.id, '매치 ID');
     res.json(service.cancelMatch(req.user, matchId, req.body?.reason));
+  });
+
+  // Post-match Player Reviews, One-line Comments & POM Votes
+  app.get('/api/matches/:id/reviews', auth.optionalAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    const match = repo.getMatchById(matchId);
+    if (!match) throw notFound('매치');
+    const reviews = repo.listMatchReviews(matchId);
+    const pomSummary = repo.getMatchPomSummary(matchId, req.user?.id || null);
+    const myReviewedUserIds = req.user
+      ? reviews.filter((r) => r.reviewerId === req.user.id).map((r) => r.revieweeId)
+      : [];
+    res.json({ reviews, pomSummary, myReviewedUserIds });
+  });
+
+  app.post('/api/matches/:id/reviews', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    const result = service.submitPlayerReview(req.user, matchId, req.body || {});
+    res.status(201).json(result);
+  });
+
+  app.post('/api/matches/:id/pom', auth.requireAuth, (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    const result = service.voteMatchPom(req.user, matchId, req.body || {});
+    res.status(201).json(result);
   });
 
   // Mercenary Participations

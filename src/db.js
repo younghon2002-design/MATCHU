@@ -28,6 +28,7 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
       position TEXT NOT NULL DEFAULT 'ALL' CHECK(position IN ('ALL','PIVO','ALA','FIXO','GK','FW','MF','DF','PG','SG','SF','PF','C','FRONT','BACK','SINGLES')),
       no_show_count INTEGER NOT NULL DEFAULT 0 CHECK(no_show_count >= 0),
       penalty_active INTEGER NOT NULL DEFAULT 0 CHECK(penalty_active IN (0, 1)),
+      manner_temp REAL NOT NULL DEFAULT 36.5 CHECK(manner_temp >= 0 AND manner_temp <= 99.9),
       salt TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -140,6 +141,32 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
     );
 
+    CREATE TABLE IF NOT EXISTS player_reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id INTEGER NOT NULL REFERENCES matches(id),
+      reviewer_id INTEGER NOT NULL REFERENCES users(id),
+      reviewee_id INTEGER NOT NULL REFERENCES users(id),
+      sentiment TEXT NOT NULL CHECK(sentiment IN ('GOOD', 'BAD')),
+      skill_rating INTEGER NOT NULL DEFAULT 5 CHECK(skill_rating >= 1 AND skill_rating <= 5),
+      skill_tags TEXT NOT NULL DEFAULT '[]',
+      manner_tags TEXT NOT NULL DEFAULT '[]',
+      comment TEXT NOT NULL DEFAULT '',
+      temp_delta REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      CHECK(reviewer_id <> reviewee_id),
+      UNIQUE(match_id, reviewer_id, reviewee_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS match_pom_votes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id INTEGER NOT NULL REFERENCES matches(id),
+      voter_id INTEGER NOT NULL REFERENCES users(id),
+      nominee_id INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      CHECK(voter_id <> nominee_id),
+      UNIQUE(match_id, voter_id)
+    );
+
     CREATE TABLE IF NOT EXISTS match_audit_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       match_id INTEGER REFERENCES matches(id),
@@ -155,7 +182,8 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
         'CREATE_TEAM', 'SEND_CHALLENGE', 'WITHDRAW_CHALLENGE',
         'ACCEPT_CHALLENGE', 'REJECT_CHALLENGE', 'AUTO_REJECT_CHALLENGE',
         'TEAM_PENALTY_TRIGGERED', 'RESET_TEAM_PENALTY',
-        'UPSERT_PROFILE', 'SEND_SCOUT_OFFER', 'ACCEPT_SCOUT_OFFER', 'DECLINE_SCOUT_OFFER', 'CANCEL_SCOUT_OFFER'
+        'UPSERT_PROFILE', 'SEND_SCOUT_OFFER', 'ACCEPT_SCOUT_OFFER', 'DECLINE_SCOUT_OFFER', 'CANCEL_SCOUT_OFFER',
+        'SUBMIT_REVIEW', 'VOTE_POM'
       )),
       from_status TEXT,
       to_status TEXT,
@@ -172,8 +200,17 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
     CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members(user_id);
     CREATE INDEX IF NOT EXISTS idx_profiles_status_sport ON mercenary_profiles(status, sport);
     CREATE INDEX IF NOT EXISTS idx_scout_offers_target ON scout_offers(target_user_id, status);
+    CREATE INDEX IF NOT EXISTS idx_reviews_match ON player_reviews(match_id, id);
+    CREATE INDEX IF NOT EXISTS idx_reviews_reviewee ON player_reviews(reviewee_id, id);
+    CREATE INDEX IF NOT EXISTS idx_pom_match ON match_pom_votes(match_id, nominee_id);
+    CREATE INDEX IF NOT EXISTS idx_pom_nominee ON match_pom_votes(nominee_id);
     CREATE INDEX IF NOT EXISTS idx_audit_match ON match_audit_logs(match_id, id);
   `);
+
+  const userCols = db.prepare('PRAGMA table_info(users)').all();
+  if (!userCols.some((c) => c.name === 'manner_temp')) {
+    db.exec('ALTER TABLE users ADD COLUMN manner_temp REAL NOT NULL DEFAULT 36.5');
+  }
 
   if (seed && db.prepare('SELECT COUNT(*) AS n FROM users').get().n === 0) {
     seedInitialData(db);
@@ -204,24 +241,24 @@ export function seedInitialData(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const insertUser = db.prepare(`
-      INSERT INTO users (username, name, role, position, no_show_count, penalty_active, salt, password_hash)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO users (username, name, role, position, no_show_count, penalty_active, manner_temp, salt, password_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const demoUsers = [
-      ['host1', '김민수 (호스트)', 'HOST', 'MF', 0, 0, seedPasswords.user],
-      ['host2', '박지훈 (호스트)', 'HOST', 'DF', 0, 0, seedPasswords.user],
-      ['player1', '이서연', 'PLAYER', 'FW', 0, 0, seedPasswords.user],
-      ['player2', '정우성', 'PLAYER', 'MF', 0, 0, seedPasswords.user],
-      ['player3', '최하늘', 'PLAYER', 'GK', 1, 0, seedPasswords.user],
-      ['player4', '강도윤 (페널티)', 'PLAYER', 'DF', 2, 1, seedPasswords.user],
-      ['admin1', '운영관리자', 'ADMIN', 'ALL', 0, 0, seedPasswords.admin],
+      ['host1', '김민수 (호스트)', 'HOST', 'MF', 0, 0, 38.2, seedPasswords.user],
+      ['host2', '박지훈 (호스트)', 'HOST', 'DF', 0, 0, 37.6, seedPasswords.user],
+      ['player1', '이서연', 'PLAYER', 'FW', 0, 0, 38.9, seedPasswords.user],
+      ['player2', '정우성', 'PLAYER', 'MF', 0, 0, 37.8, seedPasswords.user],
+      ['player3', '최하늘', 'PLAYER', 'GK', 1, 0, 35.1, seedPasswords.user],
+      ['player4', '강도윤 (페널티)', 'PLAYER', 'DF', 2, 1, 30.5, seedPasswords.user],
+      ['admin1', '운영관리자', 'ADMIN', 'ALL', 0, 0, 36.5, seedPasswords.admin],
     ];
 
     const userIds = {};
-    for (const [username, name, role, position, noShowCount, penaltyActive, password] of demoUsers) {
+    for (const [username, name, role, position, noShowCount, penaltyActive, mannerTemp, password] of demoUsers) {
       const { salt, passwordHash } = hashPassword(password);
-      const res = insertUser.run(username, name, role, position, noShowCount, penaltyActive, salt, passwordHash);
+      const res = insertUser.run(username, name, role, position, noShowCount, penaltyActive, mannerTemp, salt, passwordHash);
       userIds[username] = Number(res.lastInsertRowid);
     }
 
@@ -441,6 +478,60 @@ export function seedInitialData(db) {
       'PENDING'
     );
     insertLog.run(null, null, userIds.player1, t2, userIds.host2, 'SEND_SCOUT_OFFER', null, 'PENDING', '덕진 유나이티드 팀 영입 제안');
+
+    // 7. COMPLETED 용병 매치 (경기 후 선수 평가 · 한 줄 코멘트 · POM 투표 즉시 시연용!)
+    const m7 = Number(db.prepare(`
+      INSERT INTO matches (
+        host_id, match_type, skill_level, home_team_id, away_team_id,
+        title, sport, location, description, start_time, end_time,
+        fee, max_players, confirmed_count, status, score_a, score_b
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
+      '지난 일요일 전북대 5vs5 매너 풋살 (완료)',
+      'FUTSAL',
+      '전북대 대운동장 인조잔디 A구장',
+      '즐겁게 종료된 5vs5 친선전입니다. 함께 뛴 동료에게 칭찬 태그·한 줄 코멘트와 오늘의 POM을 남겨주세요!',
+      '2026-12-14T19:00',
+      '2026-12-14T21:00',
+      5000, 6, 3, 'COMPLETED', 4, 3
+    ).lastInsertRowid);
+    insertLog.run(m7, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 완료 매치 개설');
+    const p7_1 = Number(insertParticipation.run(m7, userIds.player1, 'PIVO', 'A', 'ATTENDED', '2026-12-12T10:00:00.000Z').lastInsertRowid);
+    const p7_2 = Number(insertParticipation.run(m7, userIds.player2, 'ALA', 'A', 'ATTENDED', '2026-12-12T10:15:00.000Z').lastInsertRowid);
+    const p7_3 = Number(insertParticipation.run(m7, userIds.player3, 'GK', 'B', 'ATTENDED', '2026-12-12T10:30:00.000Z').lastInsertRowid);
+    insertLog.run(m7, p7_1, userIds.player1, null, userIds.host1, 'MARK_ATTENDED', 'CONFIRMED', 'ATTENDED', null);
+    insertLog.run(m7, p7_2, userIds.player2, null, userIds.host1, 'MARK_ATTENDED', 'CONFIRMED', 'ATTENDED', null);
+    insertLog.run(m7, p7_3, userIds.player3, null, userIds.host1, 'MARK_ATTENDED', 'CONFIRMED', 'ATTENDED', null);
+    insertLog.run(m7, null, null, null, userIds.host1, 'COMPLETE_MATCH', 'CLOSED', 'COMPLETED', '최종 스코어 4:3 경기 완료');
+
+    const insertReview = db.prepare(`
+      INSERT INTO player_reviews (match_id, reviewer_id, reviewee_id, sentiment, skill_rating, skill_tags, manner_tags, comment, temp_delta)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insertReview.run(
+      m7, userIds.player2, userIds.player1, 'GOOD', 5,
+      JSON.stringify(['PASS_SENSE', 'HIGH_WORKRATE']),
+      JSON.stringify(['MOOD_MAKER', 'FAIR_PLAY']),
+      '패스 타이밍 정말 좋았고 실수해도 괜찮다고 격려해 주셔서 분위기 최고였습니다!',
+      0.8
+    );
+    insertReview.run(
+      m7, userIds.host1, userIds.player2, 'GOOD', 5,
+      JSON.stringify(['GAME_READING']),
+      JSON.stringify(['GREAT_TEAMWORK', 'PUNCTUAL']),
+      '경기 시작 15분 전에 도착해 준비 도와주시고, 중원 조율도 깔끔했습니다.',
+      0.8
+    );
+    insertLog.run(m7, null, userIds.player1, null, userIds.player2, 'SUBMIT_REVIEW', null, 'GOOD', '매너·실력 평가 등록 (+0.8°C)');
+    insertLog.run(m7, null, userIds.player2, null, userIds.host1, 'SUBMIT_REVIEW', null, 'GOOD', '매너·실력 평가 등록 (+0.8°C)');
+
+    db.prepare(`
+      INSERT INTO match_pom_votes (match_id, voter_id, nominee_id)
+      VALUES (?, ?, ?)
+    `).run(m7, userIds.player2, userIds.player1);
+    insertLog.run(m7, null, userIds.player1, null, userIds.player2, 'VOTE_POM', null, 'VOTED', '오늘의 POM 투표 (+0.8°C)');
 
     db.exec('COMMIT');
   } catch (err) {

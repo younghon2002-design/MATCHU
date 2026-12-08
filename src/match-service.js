@@ -2,6 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { config } from './config.js';
 import { badInput, conflict, forbidden, notFound } from './errors.js';
 import { ALL_POSITIONS_SET, getCanonicalPositions, isValidPositionForSport } from './sports.js';
+import {
+  BAD_MANNER_TAG_SET,
+  MANNER_TAG_SET,
+  SKILL_TAG_SET,
+  TEMP_DELTAS,
+  computeReviewTempDelta,
+} from './reviews.js';
 
 const MAX_PARTY_SIZE = 3;
 const PARTY_CODE_REGEX = /^P-[A-Z0-9]{4,8}$/;
@@ -1053,9 +1060,12 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         let targetUser = repo.getUserById(participation.userId);
         let penaltyTriggered = false;
 
-        if (attendanceStatus === 'NO_SHOW') {
+        if (attendanceStatus === 'ATTENDED') {
+          targetUser = repo.adjustUserMannerTemp(participation.userId, TEMP_DELTAS.ATTENDED);
+        } else if (attendanceStatus === 'NO_SHOW') {
           const wasRestricted = targetUser.penaltyActive;
-          targetUser = repo.incrementNoShow(participation.userId, penaltyThreshold);
+          repo.incrementNoShow(participation.userId, penaltyThreshold);
+          targetUser = repo.adjustUserMannerTemp(participation.userId, TEMP_DELTAS.NO_SHOW);
           if (!wasRestricted && targetUser.penaltyActive) {
             penaltyTriggered = true;
             repo.insertAuditLog({
@@ -1609,6 +1619,174 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           toStatus: 'CANCELLED',
         });
         return cancelled;
+      });
+    },
+
+    // --- Player Reviews, One-line Comments & POM Votes ---
+    submitPlayerReview(actor, matchId, payload = {}) {
+      const revieweeId = Number(payload.revieweeId);
+      if (!Number.isSafeInteger(revieweeId) || revieweeId <= 0) {
+        throw badInput('평가 대상 선수(revieweeId)를 올바르게 선택해주세요.');
+      }
+      if (revieweeId === actor.id) {
+        throw forbidden('SELF_REVIEW_FORBIDDEN', '자기 자신은 평가할 수 없습니다.');
+      }
+
+      const sentiment = typeof payload.sentiment === 'string' ? payload.sentiment.trim().toUpperCase() : 'GOOD';
+      if (sentiment !== 'GOOD' && sentiment !== 'BAD') {
+        throw badInput('평가 구분(sentiment)은 GOOD 또는 BAD여야 합니다.');
+      }
+
+      const rawRating = payload.skillRating === undefined ? (sentiment === 'GOOD' ? 5 : 2) : Number(payload.skillRating);
+      if (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5) {
+        throw badInput('실력 평점(skillRating)은 1~5 사이의 정수여야 합니다.');
+      }
+
+      const rawSkillTags = Array.isArray(payload.skillTags) ? payload.skillTags : [];
+      const rawMannerTags = Array.isArray(payload.mannerTags) ? payload.mannerTags : [];
+      const skillTags = [...new Set(rawSkillTags.map((t) => String(t).trim().toUpperCase()).filter(Boolean))];
+      const mannerTags = [...new Set(rawMannerTags.map((t) => String(t).trim().toUpperCase()).filter(Boolean))];
+
+      if (skillTags.length > 3 || mannerTags.length > 3) {
+        throw badInput('실력 태그와 매너 태그는 각각 최대 3개까지 선택할 수 있습니다.');
+      }
+      for (const code of skillTags) {
+        if (!SKILL_TAG_SET.has(code)) {
+          throw badInput(`지원하지 않는 실력 태그입니다: ${code}`);
+        }
+      }
+      if (sentiment === 'GOOD') {
+        for (const code of mannerTags) {
+          if (!MANNER_TAG_SET.has(code)) {
+            throw badInput(`지원하지 않는 매너 칭찬 태그입니다: ${code}`);
+          }
+        }
+        if (skillTags.length === 0 && mannerTags.length === 0) {
+          throw badInput('실력 또는 매너 칭찬 태그를 1개 이상 선택해주세요.');
+        }
+      } else {
+        if (skillTags.length > 0) {
+          throw badInput('비매너 피드백(BAD)에서는 실력 칭찬 태그를 함께 선택할 수 없습니다.');
+        }
+        if (mannerTags.length === 0) {
+          throw badInput('비매너 피드백 사유 태그를 1개 이상 선택해주세요.');
+        }
+        for (const code of mannerTags) {
+          if (!BAD_MANNER_TAG_SET.has(code)) {
+            throw badInput(`지원하지 않는 비매너 사유 태그입니다: ${code}`);
+          }
+        }
+      }
+
+      const comment = typeof payload.comment === 'string' ? payload.comment.trim() : '';
+      if (comment.length > 120) {
+        throw badInput('한 줄 코멘트는 최대 120자까지 작성할 수 있습니다.');
+      }
+
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+        if (match.status !== 'COMPLETED') {
+          throw conflict('INVALID_STATE', '경기가 완료된(COMPLETED) 매치에서만 선수 평가를 남길 수 있습니다.');
+        }
+
+        const isHost = match.hostId === actor.id;
+        const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
+        if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
+          throw forbidden('NOT_ELIGIBLE_REVIEWER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 평가할 수 있습니다.');
+        }
+
+        const revieweeParticipation = repo.findParticipationByMatchAndUser(matchId, revieweeId);
+        if (!revieweeParticipation || revieweeParticipation.status !== 'ATTENDED') {
+          throw conflict('REVIEWEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 평가 대상으로 선택할 수 있습니다.');
+        }
+
+        const dup = repo.findPlayerReview(matchId, actor.id, revieweeId);
+        if (dup) {
+          throw conflict('ALREADY_REVIEWED', '이 매치에서 해당 선수를 이미 평가했습니다.');
+        }
+
+        const tempDelta = computeReviewTempDelta(sentiment, mannerTags);
+        const review = repo.insertPlayerReview({
+          matchId,
+          reviewerId: actor.id,
+          revieweeId,
+          sentiment,
+          skillRating: rawRating,
+          skillTags,
+          mannerTags,
+          comment,
+          tempDelta,
+        });
+
+        const updatedReviewee = repo.adjustUserMannerTemp(revieweeId, tempDelta);
+        const deltaStr = `${tempDelta >= 0 ? '+' : ''}${tempDelta.toFixed(1)}°C`;
+        repo.insertAuditLog({
+          matchId,
+          targetUserId: revieweeId,
+          actorId: actor.id,
+          action: 'SUBMIT_REVIEW',
+          fromStatus: null,
+          toStatus: sentiment,
+          reason: `선수 평가 등록 (${deltaStr})${comment ? ` — ${comment.slice(0, 40)}` : ''}`,
+        });
+
+        return {
+          review,
+          reviewee: updatedReviewee,
+          tempDelta,
+        };
+      });
+    },
+
+    voteMatchPom(actor, matchId, payload = {}) {
+      const nomineeId = Number(payload.nomineeId);
+      if (!Number.isSafeInteger(nomineeId) || nomineeId <= 0) {
+        throw badInput('오늘의 POM 후보(nomineeId)를 올바르게 선택해주세요.');
+      }
+      if (nomineeId === actor.id) {
+        throw forbidden('SELF_VOTE_FORBIDDEN', '자기 자신에게는 POM 투표를 할 수 없습니다.');
+      }
+
+      return withTransaction(() => {
+        const match = repo.getMatchById(matchId);
+        if (!match) throw notFound('매치');
+        if (match.status !== 'COMPLETED') {
+          throw conflict('INVALID_STATE', '경기가 완료된(COMPLETED) 매치에서만 POM 투표를 할 수 있습니다.');
+        }
+
+        const isHost = match.hostId === actor.id;
+        const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
+        if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
+          throw forbidden('NOT_ELIGIBLE_VOTER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 POM 투표에 참여할 수 있습니다.');
+        }
+
+        const nomineeParticipation = repo.findParticipationByMatchAndUser(matchId, nomineeId);
+        if (!nomineeParticipation || nomineeParticipation.status !== 'ATTENDED') {
+          throw conflict('NOMINEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 POM 후보로 투표할 수 있습니다.');
+        }
+
+        const existingVote = repo.findPomVote(matchId, actor.id);
+        if (existingVote) {
+          throw conflict('ALREADY_VOTED_POM', '이 매치의 POM 투표를 이미 완료했습니다.');
+        }
+
+        repo.insertPomVote({ matchId, voterId: actor.id, nomineeId });
+        const updatedNominee = repo.adjustUserMannerTemp(nomineeId, TEMP_DELTAS.POM_VOTE);
+        repo.insertAuditLog({
+          matchId,
+          targetUserId: nomineeId,
+          actorId: actor.id,
+          action: 'VOTE_POM',
+          fromStatus: null,
+          toStatus: 'VOTED',
+          reason: `오늘의 POM 투표 (+${TEMP_DELTAS.POM_VOTE.toFixed(1)}°C)`,
+        });
+
+        return {
+          nominee: updatedNominee,
+          pomSummary: repo.getMatchPomSummary(matchId, actor.id),
+        };
       });
     },
   };
