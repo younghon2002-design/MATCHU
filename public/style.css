@@ -116,7 +116,9 @@ body.modal-open { overflow: hidden; }
   gap: 14px;
 }
 
-.brand { display: flex; align-items: center; gap: 9px; cursor: pointer; flex-shrink: 0; }
+.brand { display: flex; align-items: center; gap: 9px; cursor: pointer; flex-shrink: 0; text-decoration: none; transition: opacity 0.15s ease; }
+.brand:hover { opacity: 0.84; }
+.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 10px; }
 .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; }
 .brand-mark svg { width: 34px; height: 34px; }
 .brand-name {
