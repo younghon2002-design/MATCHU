@@ -2402,8 +2402,19 @@ function bindEvents() {
   document.getElementById('detailModal').addEventListener('click', (e) => { if (e.target.id === 'detailModal') closeDetailModal(); });
 }
 
+// 로컬 개발 환경에서만 테스트 계정 빠른 입력을 노출 (배포 모드·확인 실패 시 숨김 유지)
+async function applyDemoLoginVisibility() {
+  try {
+    const health = await api('/api/health');
+    document.getElementById('demoLoginBox')?.classList.toggle('hidden', health.demoLogin !== true);
+  } catch {
+    // 상태 확인 실패 시 숨김 유지
+  }
+}
+
 async function init() {
   bindEvents();
+  applyDemoLoginVisibility();
   await syncCurrentUser();
   await loadAllOverview();
 

@@ -472,6 +472,7 @@ test('T08: 서버 재시작 영속성 및 OpenAPI/Health 엔드포인트 확인'
     const health = await ctx1.req('GET', '/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
+    assert.equal(health.data.demoLogin, true, '비배포(테스트) 환경에서는 빠른 입력 노출');
 
     const spec = await ctx1.req('GET', '/api/openapi.json');
     assert.equal(spec.status, 200);

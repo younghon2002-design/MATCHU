@@ -56,7 +56,8 @@ export function createApp(db, options = {}) {
 
   // Health check
   app.get('/api/health', (req, res) => {
-    res.json({ ok: true, service: 'MatchU', version: '2.2.0', timestamp: new Date().toISOString() });
+    // demoLogin: 배포(production)에서는 로그인 화면의 테스트 계정 빠른 입력을 숨기기 위한 플래그
+    res.json({ ok: true, service: 'MatchU', version: '2.2.0', demoLogin: !config.isProduction, timestamp: new Date().toISOString() });
   });
 
   // OpenAPI JSON & Swagger UI
