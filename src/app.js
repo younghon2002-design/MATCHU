@@ -281,6 +281,10 @@ export function createApp(db, options = {}) {
     res.json({ participations: repo.listParticipationsByUser(req.user.id) });
   });
 
+  app.get('/api/schedule/mine', auth.requireAuth, (req, res) => {
+    res.json({ items: repo.listUserSchedule(req.user.id) });
+  });
+
   app.post('/api/participations/:id/cancel', auth.requireAuth, (req, res) => {
     const participationId = parsePositiveInt(req.params.id, '참가 ID');
     res.json(service.cancelParticipation(req.user, participationId));

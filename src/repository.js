@@ -1268,5 +1268,135 @@ export function createRepository(db) {
         recentReviews: recentReviewRows.map(mapPlayerReview),
       };
     },
+
+    listUserSchedule(userId) {
+      const itemsByMatchId = new Map();
+
+      // 1. 내 용병 참가 매치
+      const parts = this.listParticipationsByUser(userId);
+      for (const p of parts) {
+        const match = this.getMatchById(p.matchId);
+        if (!match) continue;
+        itemsByMatchId.set(match.id, {
+          matchId: match.id,
+          relation: 'PARTICIPANT',
+          matchType: match.matchType,
+          title: match.title,
+          sport: match.sport,
+          location: match.location,
+          startTime: match.startTime,
+          endTime: match.endTime,
+          matchStatus: match.status,
+          fee: match.fee,
+          scoreA: match.scoreA,
+          scoreB: match.scoreB,
+          participationId: p.id,
+          participationStatus: p.status,
+          position: p.position,
+          team: p.team,
+          partyCode: p.partyCode,
+          homeTeamName: match.homeTeamName,
+          awayTeamName: match.awayTeamName,
+        });
+      }
+
+      // 2. 내가 개설한 호스트 매치
+      const hostedRows = db
+        .prepare(`${MATCH_SELECT_SQL} WHERE m.host_id = ? ORDER BY m.start_time ASC, m.id ASC`)
+        .all(userId);
+      for (const row of hostedRows) {
+        const match = mapMatch(row);
+        if (itemsByMatchId.has(match.id)) continue;
+        itemsByMatchId.set(match.id, {
+          matchId: match.id,
+          relation: 'HOST',
+          matchType: match.matchType,
+          title: match.title,
+          sport: match.sport,
+          location: match.location,
+          startTime: match.startTime,
+          endTime: match.endTime,
+          matchStatus: match.status,
+          fee: match.fee,
+          scoreA: match.scoreA,
+          scoreB: match.scoreB,
+          confirmedCount: match.confirmedCount,
+          maxPlayers: match.maxPlayers,
+          homeTeamName: match.homeTeamName,
+          awayTeamName: match.awayTeamName,
+        });
+      }
+
+      // 3. 내 소속 팀이 홈·원정·도전 대기 중인 팀 대결 매치
+      const myTeams = this.listUserTeams(userId);
+      const myTeamIds = new Set(myTeams.map((t) => t.id));
+      if (myTeamIds.size > 0) {
+        const battleRows = db
+          .prepare(`${MATCH_SELECT_SQL} WHERE m.match_type = 'TEAM_BATTLE' ORDER BY m.start_time ASC, m.id ASC`)
+          .all();
+        for (const row of battleRows) {
+          const match = mapMatch(row);
+          if (itemsByMatchId.has(match.id)) continue;
+          const isHome = match.homeTeamId && myTeamIds.has(match.homeTeamId);
+          const isAway = match.awayTeamId && myTeamIds.has(match.awayTeamId);
+          let pendingChallenge = null;
+          if (!isHome && !isAway) {
+            const challenges = this.listChallengesByMatch(match.id);
+            pendingChallenge = challenges.find((c) => c.status === 'PENDING' && myTeamIds.has(c.challengerTeamId)) || null;
+          }
+          if (!isHome && !isAway && !pendingChallenge) continue;
+
+          itemsByMatchId.set(match.id, {
+            matchId: match.id,
+            relation: 'TEAM_BATTLE',
+            matchType: match.matchType,
+            title: match.title,
+            sport: match.sport,
+            location: match.location,
+            startTime: match.startTime,
+            endTime: match.endTime,
+            matchStatus: match.status,
+            fee: match.fee,
+            scoreA: match.scoreA,
+            scoreB: match.scoreB,
+            homeTeamName: match.homeTeamName,
+            awayTeamName: match.awayTeamName,
+            teamRoleLabel: isHome
+              ? `${match.homeTeamName} (홈)`
+              : isAway
+                ? `${match.awayTeamName} (원정 확정)`
+                : `${pendingChallenge.challengerTeamName} (대결 신청 대기)`,
+            challengePending: Boolean(pendingChallenge),
+          });
+        }
+      }
+
+      // 완료된 용병 매치의 미완료 평가 여부 계산
+      const results = [...itemsByMatchId.values()].map((item) => {
+        let canReview = false;
+        let unreviewedCount = 0;
+        if (
+          item.matchType === 'MERCENARY' &&
+          item.matchStatus === 'COMPLETED' &&
+          (item.relation === 'HOST' || item.participationStatus === 'ATTENDED')
+        ) {
+          canReview = true;
+          const attended = db
+            .prepare("SELECT user_id FROM participations WHERE match_id = ? AND status = 'ATTENDED' AND user_id != ?")
+            .all(item.matchId, userId);
+          const reviewed = new Set(
+            db
+              .prepare('SELECT reviewee_id FROM player_reviews WHERE match_id = ? AND reviewer_id = ?')
+              .all(item.matchId, userId)
+              .map((r) => r.reviewee_id)
+          );
+          unreviewedCount = attended.filter((a) => !reviewed.has(a.user_id)).length;
+        }
+        return { ...item, canReview, unreviewedCount };
+      });
+
+      results.sort((a, b) => (a.startTime || '').localeCompare(b.startTime || '') || a.matchId - b.matchId);
+      return results;
+    },
   };
 }
