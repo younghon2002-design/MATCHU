@@ -139,7 +139,50 @@ const ACTION_LABELS = {
   TEAM_PENALTY_TRIGGERED: '팀 노쇼 페널티 발동', RESET_TEAM_PENALTY: '관리자 팀 페널티 해제',
   UPSERT_PROFILE: '용병 이력서 등록/수정', SEND_SCOUT_OFFER: '스카우트 제안 발송',
   ACCEPT_SCOUT_OFFER: '스카우트 제안 수락', DECLINE_SCOUT_OFFER: '스카우트 제안 거절', CANCEL_SCOUT_OFFER: '스카우트 제안 철회',
+  SUBMIT_REVIEW: '선수 평가 · 매너 온도 반영', VOTE_POM: '오늘의 POM 투표',
 };
+
+const REVIEW_SKILL_TAGS = [
+  { code: 'PASS_SENSE', label: '패스 센스' },
+  { code: 'HIGH_WORKRATE', label: '왕성한 활동량' },
+  { code: 'FINISHING', label: '결정력 · 슈팅' },
+  { code: 'SOLID_DEFENSE', label: '탄탄한 수비' },
+  { code: 'GAME_READING', label: '경기 조율' },
+];
+const REVIEW_MANNER_TAGS = [
+  { code: 'MOOD_MAKER', label: '분위기 메이커' },
+  { code: 'FAIR_PLAY', label: '깔끔한 매너' },
+  { code: 'PUNCTUAL', label: '시간 약속 엄수' },
+  { code: 'GREAT_TEAMWORK', label: '배려 · 팀워크' },
+];
+const REVIEW_BAD_TAGS = [
+  { code: 'ROUGH_PLAY', label: '거친 플레이 · 무리한 태클' },
+  { code: 'LATE_ARRIVAL', label: '지각 · 경기 지연' },
+  { code: 'UNCOOPERATIVE', label: '소통 부족 · 이기적 플레이' },
+  { code: 'BAD_ATTITUDE', label: '언행 · 매너 아쉬움' },
+];
+const REVIEW_TAG_LABELS = Object.fromEntries(
+  [...REVIEW_SKILL_TAGS, ...REVIEW_MANNER_TAGS, ...REVIEW_BAD_TAGS].map((t) => [t.code, t.label])
+);
+
+function mannerToneClass(temp) {
+  const t = Number(temp ?? 36.5);
+  if (t >= 42.0) return 'manner-top';
+  if (t >= 38.0) return 'manner-high';
+  if (t >= 36.0) return 'manner-normal';
+  if (t >= 33.0) return 'manner-caution';
+  return 'manner-warning';
+}
+
+function renderMannerBadge(temp) {
+  const val = Number(temp ?? 36.5).toFixed(1);
+  return `<span class="manner-pill ${mannerToneClass(temp)} num">🌡 ${val}°C</span>`;
+}
+
+function renderStarsHtml(rating) {
+  const n = Math.max(1, Math.min(5, Number(rating || 5)));
+  return `<span class="review-stars" aria-label="별점 ${n}점">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>`;
+}
 
 const FOOT_LABELS = { RIGHT: '오른발(손)', LEFT: '왼발(손)', BOTH: '양발(손)' };
 const OFFER_STATUS_LABELS = { PENDING: '응답 대기', ACCEPTED: '수락됨', DECLINED: '거절됨', CANCELLED: '철회됨' };
@@ -150,6 +193,7 @@ const state = {
   myTeams: [],
   myParticipations: [],
   myProfile: null,
+  myReputation: null,
   pendingOffersCount: 0,
   view: 'matches',
   filters: { matchType: '', sport: '', status: '', search: '', date: '', sort: 'soon' },
@@ -249,6 +293,7 @@ async function syncCurrentUser() {
     state.myTeams = [];
     state.myParticipations = [];
     state.myProfile = null;
+    state.myReputation = null;
     state.pendingOffersCount = 0;
     if (!state.heroManuallyToggled) state.heroCompact = false;
     renderHeaderAndNav();
@@ -256,10 +301,11 @@ async function syncCurrentUser() {
     return;
   }
   try {
-    const { user, myTeams, myProfile, pendingOffersCount } = await api('/api/me');
+    const { user, myTeams, myProfile, myReputation, pendingOffersCount } = await api('/api/me');
     state.user = user;
     state.myTeams = myTeams || [];
     state.myProfile = myProfile || null;
+    state.myReputation = myReputation || null;
     state.pendingOffersCount = pendingOffersCount || 0;
     if (user.role !== 'ADMIN') {
       try {
@@ -278,6 +324,7 @@ async function syncCurrentUser() {
     state.myTeams = [];
     state.myParticipations = [];
     state.myProfile = null;
+    state.myReputation = null;
     state.pendingOffersCount = 0;
     if (!state.heroManuallyToggled) state.heroCompact = false;
     localStorage.removeItem('matchup_token');
@@ -748,11 +795,13 @@ function renderMatches(matches) {
       const fillClass = m.confirmedCount >= m.maxPlayers ? 'full' : '';
       const capRightClass = m.waitlistCount > 0 ? 'cap-amber' : 'cap-mint';
       const capRightText =
-        m.waitlistCount > 0
-          ? `대기열 ${m.waitlistCount}명`
-          : m.status === 'RECRUITING'
-            ? `${m.maxPlayers - m.confirmedCount}자리 남음`
-            : MATCH_STATUS_LABELS[m.status];
+        m.status === 'COMPLETED'
+          ? `★ 선수 평가 ${m.reviewCount || 0}건`
+          : m.waitlistCount > 0
+            ? `대기열 ${m.waitlistCount}명`
+            : m.status === 'RECRUITING'
+              ? `${m.maxPlayers - m.confirmedCount}자리 남음`
+              : MATCH_STATUS_LABELS[m.status];
 
       return `
         <article class="match-card" data-match-id="${m.id}">
@@ -918,22 +967,211 @@ function buildPitchBoardHtml({ match, participations, homeTeamMembers, awayTeamM
 /* =================================================
    MATCH DETAIL MODAL
 ================================================= */
-async function openMatchDetail(matchId) {
-  if (state.activeMatchId !== matchId) state.detailTab = 'overview';
+async function openMatchDetail(matchId, preferredTab = null) {
+  const isNewMatch = state.activeMatchId !== matchId;
+  if (preferredTab) {
+    state.detailTab = preferredTab;
+  } else if (isNewMatch) {
+    state.detailTab = null;
+  }
   state.activeMatchId = matchId;
   document.getElementById('detailModal').classList.remove('hidden');
   syncModalScrollLock();
   document.getElementById('detailBody').innerHTML = `<p class="muted">매치 정보를 불러오는 중...</p>`;
   try {
     const data = await api(`/api/matches/${matchId}`);
+    if (!state.detailTab) {
+      state.detailTab = data.match.status === 'COMPLETED' && data.match.matchType === 'MERCENARY' ? 'reviews' : 'overview';
+    }
     renderMatchDetail(data);
   } catch (err) {
     document.getElementById('detailBody').innerHTML = `<div class="alert-error">${escapeHtml(err.message)}</div>`;
   }
 }
 
+function buildReviewsTabHtml({ match, participations, reviews = [], pomSummary, myReviewedUserIds = [] }) {
+  const attended = participations.filter((p) => p.status === 'ATTENDED');
+  const isHost = state.user && match.hostId === state.user.id;
+  const isAttendedParticipant = state.user && attended.some((p) => p.userId === state.user.id);
+  const canInteract = match.status === 'COMPLETED' && (isHost || isAttendedParticipant);
+
+  const reviewableTargets = canInteract
+    ? attended.filter((p) => p.userId !== state.user.id && !myReviewedUserIds.includes(p.userId))
+    : [];
+  const pomCandidates = canInteract ? attended.filter((p) => p.userId !== state.user.id) : [];
+
+  const leadersHtml =
+    pomSummary && pomSummary.leaders.length > 0
+      ? pomSummary.leaders
+          .map((l) => `<span class="pom-leader-pill">🏆 ${escapeHtml(l.userName)} <span class="num">(${l.votes}표)</span></span>`)
+          .join('')
+      : `<span class="muted">아직 POM 투표가 집계되지 않았습니다. 첫 투표를 남겨보세요!</span>`;
+
+  let pomActionHtml = '';
+  if (match.status === 'COMPLETED') {
+    if (!state.user) {
+      pomActionHtml = `<div class="muted">출석한 참가자 또는 호스트 계정으로 로그인하면 오늘의 POM에 투표할 수 있습니다.</div>`;
+    } else if (!canInteract) {
+      pomActionHtml = `<div class="muted">이 경기에 실제 출석(ATTENDED)한 참가자 또는 호스트만 POM 투표에 참여할 수 있습니다.</div>`;
+    } else if (pomSummary?.myVoteNomineeId) {
+      const myChoice = attended.find((p) => p.userId === pomSummary.myVoteNomineeId);
+      pomActionHtml = `<div class="tag tag-green">✓ 오늘의 POM 투표 완료${myChoice ? ` — ${escapeHtml(myChoice.userName)}` : ''}</div>`;
+    } else if (pomCandidates.length > 0) {
+      pomActionHtml = `
+        <div>
+          <div class="muted" style="margin-bottom:8px;">오늘 가장 매너 있고 팀플레이가 좋았던 동료 1명에게 투표하세요 (+0.8°C)</div>
+          <div class="pom-vote-grid">
+            ${pomCandidates
+              .map(
+                (p) =>
+                  `<button type="button" class="pom-vote-btn pom-vote-action" data-nominee-id="${p.userId}">🏆 ${escapeHtml(p.userName)} (${escapeHtml(POSITION_SHORT_LABELS[p.position] || p.position)})</button>`
+              )
+              .join('')}
+          </div>
+        </div>`;
+    }
+  }
+
+  let reviewFormHtml = '';
+  if (match.status !== 'COMPLETED') {
+    reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">경기가 <strong>완료(COMPLETED)</strong> 처리되면 출석한 참가자끼리 매너·실력 태그 평가와 한 줄 코멘트, POM 투표를 남길 수 있습니다.</p></div>`;
+  } else if (!state.user) {
+    reviewFormHtml = `
+      <div class="detail-panel">
+        <h4>동료 평가 &amp; 한 줄 코멘트 남기기</h4>
+        <p class="subtext" style="margin:0 0 12px;">출석한 참가자 또는 호스트로 로그인하면 함께 뛴 선수를 평가할 수 있습니다.</p>
+        <button type="button" class="btn btn-dark btn-sm" id="reviewLoginBtn">로그인하기</button>
+      </div>`;
+  } else if (!canInteract) {
+    reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">이 매치에 실제 출석(ATTENDED) 확인된 참가자 또는 호스트만 선수 평가를 등록할 수 있습니다.</p></div>`;
+  } else if (reviewableTargets.length === 0) {
+    reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">✓ 함께 뛴 출석 동료에 대한 평가를 모두 완료했습니다! 아래 피드에서 등록된 리뷰를 확인해보세요.</p></div>`;
+  } else {
+    reviewFormHtml = `
+      <form id="playerReviewForm" class="review-form-card">
+        <div class="surface-head" style="margin-bottom:0;">
+          <h4 style="margin:0;">동료 선수 평가 &amp; 한 줄 코멘트</h4>
+          <span class="tag tag-green">매너 온도 즉시 반영</span>
+        </div>
+        <div id="reviewFormError" class="alert-error hidden"></div>
+
+        <label class="field">
+          <span>평가할 동료 선택 (출석 확인된 선수)</span>
+          <select name="revieweeId" id="revieweeSelect" class="input" required>
+            ${reviewableTargets
+              .map(
+                (p) =>
+                  `<option value="${p.userId}">${escapeHtml(p.userName)} (@${escapeHtml(p.username)} · ${escapeHtml(POSITION_SHORT_LABELS[p.position] || p.position)} · 🌡 ${Number(p.userMannerTemp ?? 36.5).toFixed(1)}°C)</option>`
+              )
+              .join('')}
+          </select>
+        </label>
+
+        <div class="field">
+          <span>경기 매너 인상</span>
+          <div class="sentiment-toggle" id="sentimentToggle">
+            <button type="button" class="sentiment-btn active" data-sentiment="GOOD">😊 좋았어요 (매너 칭찬 · 온도 상승)</button>
+            <button type="button" class="sentiment-btn" data-sentiment="BAD">⚠️ 아쉬웠어요 (비매너 피드백 · -1.5°C)</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <span>실력 · 플레이 평점</span>
+          <div class="action-row">
+            <div class="star-picker" id="reviewStarPicker">
+              ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn active" data-star="${n}" aria-label="${n}점">★</button>`).join('')}
+            </div>
+            <span class="muted num" id="reviewStarLabel">5 / 5점</span>
+          </div>
+        </div>
+
+        <div class="field" id="skillTagsSection">
+          <span>실력 · 플레이 칭찬 태그 (최대 3개)</span>
+          <div class="tag-picker" id="skillTagPicker">
+            ${REVIEW_SKILL_TAGS.map((t) => `<button type="button" class="tag-pick-chip skill" data-tag-group="skill" data-tag="${t.code}">${t.label}</button>`).join('')}
+          </div>
+        </div>
+
+        <div class="field" id="mannerTagsSection">
+          <span>매너 · 태도 칭찬 태그 (최대 3개 · 태그당 +0.2°C)</span>
+          <div class="tag-picker" id="mannerTagPicker">
+            ${REVIEW_MANNER_TAGS.map((t) => `<button type="button" class="tag-pick-chip manner" data-tag-group="manner" data-tag="${t.code}">${t.label}</button>`).join('')}
+          </div>
+        </div>
+
+        <div class="field hidden" id="badTagsSection">
+          <span>아쉬웠던 비매너 사유 (1~3개 필수 선택)</span>
+          <div class="tag-picker" id="badTagPicker">
+            ${REVIEW_BAD_TAGS.map((t) => `<button type="button" class="tag-pick-chip bad" data-tag-group="bad" data-tag="${t.code}">${t.label}</button>`).join('')}
+          </div>
+        </div>
+
+        <label class="field">
+          <div class="comment-head">
+            <span>한 줄 코멘트 (선택 · 최대 120자)</span>
+            <span class="muted num" id="reviewCommentCount">0 / 120</span>
+          </div>
+          <input name="comment" id="reviewCommentInput" class="input" maxlength="120" placeholder="예: 패스 타이밍이 정말 좋았고 끝까지 밝게 뛰어주셔서 즐거웠어요!" />
+        </label>
+
+        <div class="action-row" style="justify-content:flex-end;">
+          <button type="submit" class="btn btn-green">선수 평가 · 코멘트 등록</button>
+        </div>
+      </form>`;
+  }
+
+  const feedHtml =
+    reviews.length === 0
+      ? `<p class="subtext" style="margin:0;">아직 등록된 선수 평가가 없습니다. 첫 번째 칭찬과 한 줄 코멘트를 남겨보세요!</p>`
+      : `<div class="review-feed">${reviews
+          .map((r) => {
+            const isBad = r.sentiment === 'BAD';
+            const deltaText = `${r.tempDelta >= 0 ? '+' : ''}${Number(r.tempDelta).toFixed(1)}°C`;
+            const skillChips = (r.skillTags || [])
+              .map((code) => `<span class="praise-chip skill">${escapeHtml(REVIEW_TAG_LABELS[code] || code)}</span>`)
+              .join('');
+            const mannerChips = (r.mannerTags || [])
+              .map((code) => `<span class="praise-chip ${isBad ? 'bad' : ''}">${escapeHtml(REVIEW_TAG_LABELS[code] || code)}</span>`)
+              .join('');
+            return `
+              <div class="review-card ${isBad ? 'bad' : ''}">
+                <div class="review-card-top">
+                  <div class="action-row">
+                    <strong>${escapeHtml(r.revieweeName)}</strong>
+                    <span class="muted">← ${escapeHtml(r.reviewerName)}</span>
+                    ${renderStarsHtml(r.skillRating)}
+                  </div>
+                  <div class="action-row">
+                    <span class="tag ${isBad ? 'tag-rose' : 'tag-green'} num">${deltaText}</span>
+                    <span class="muted num">${formatDateTime(r.createdAt)}</span>
+                  </div>
+                </div>
+                <div class="tag-row">${skillChips}${mannerChips}</div>
+                ${r.comment ? `<div class="review-comment-bubble">“${escapeHtml(r.comment)}”</div>` : ''}
+              </div>`;
+          })
+          .join('')}</div>`;
+
+  return `
+    <div class="pom-banner">
+      <div class="pom-head">
+        <div class="pom-title">🏆 오늘의 플레이어 (POM · Player of the Match)</div>
+        <span class="tag tag-neutral num">총 ${pomSummary?.totalVotes || 0}표</span>
+      </div>
+      <div class="pom-leader-row">${leadersHtml}</div>
+      <div id="pomActionError" class="alert-error hidden"></div>
+      ${pomActionHtml}
+    </div>
+    ${reviewFormHtml}
+    <div class="detail-panel">
+      <h4>경기 선수 평가 &amp; 한 줄 코멘트 (${reviews.length}건)</h4>
+      ${feedHtml}
+    </div>
+  `;
+}
+
 function renderMatchDetail(data) {
-  const { match, participations, challenges, homeTeamMembers, awayTeamMembers, myParticipation, logs } = data;
+  const { match, participations, challenges, homeTeamMembers, awayTeamMembers, myParticipation, reviews = [], pomSummary, myReviewedUserIds = [], logs } = data;
   const isBattle = match.matchType === 'TEAM_BATTLE';
 
   document.getElementById('detailBadges').innerHTML = `
@@ -1209,7 +1447,7 @@ function renderMatchDetail(data) {
               const swapBtn = canSwap ? `<button class="btn btn-outline btn-sm swap-btn" data-part-id="${p.id}" data-next-team="${nextTeam}">→ ${nextTeam === 'A' ? 'RED' : 'BLUE'}</button>` : '';
               return `
                 <tr>
-                  <td><strong>${escapeHtml(p.userName)}</strong> <span class="muted">@${escapeHtml(p.username)}</span>${partyBadge}</td>
+                  <td><strong>${escapeHtml(p.userName)}</strong> <span class="muted">@${escapeHtml(p.username)}</span> ${renderMannerBadge(p.userMannerTemp)}${partyBadge}</td>
                   <td>${escapeHtml(POSITION_FULL_LABELS[p.position] || p.position)}</td>
                   <td>${teamCell}</td>
                   <td><span class="tag tag-${p.status}">${PART_STATUS_LABELS[p.status] || p.status}</span></td>
@@ -1250,8 +1488,14 @@ function renderMatchDetail(data) {
           )
           .join('');
 
+  const showReviewsTab = !isBattle && (match.status === 'COMPLETED' || reviews.length > 0);
+  const reviewsTabHtml = showReviewsTab
+    ? buildReviewsTabHtml({ match, participations, reviews, pomSummary, myReviewedUserIds })
+    : '';
+
   const tabs = [
     { id: 'overview', label: isBattle ? '신청 · 전술 보드' : '참가 · 전술 보드' },
+    ...(showReviewsTab ? [{ id: 'reviews', label: `★ 선수 평가 · POM (${reviews.length})`, highlight: true }] : []),
     { id: 'roster', label: interactiveSections.rosterTitle },
     ...(isHostOrAdmin ? [{ id: 'manage', label: '호스트 관리' }] : []),
     { id: 'logs', label: `감사 로그 (${logs.length})` },
@@ -1267,7 +1511,7 @@ function renderMatchDetail(data) {
     ${match.cancelReason ? `<div class="alert-error">매치 취소 사유: ${escapeHtml(match.cancelReason)}</div>` : ''}
 
     <div class="detail-tabs" id="detailTabs" role="tablist">
-      ${tabs.map((t) => `<button type="button" class="detail-tab ${state.detailTab === t.id ? 'active' : ''}" data-detail-tab="${t.id}">${t.label}</button>`).join('')}
+      ${tabs.map((t) => `<button type="button" class="detail-tab ${t.highlight ? 'detail-tab-highlight' : ''} ${state.detailTab === t.id ? 'active' : ''}" data-detail-tab="${t.id}">${t.label}</button>`).join('')}
     </div>
 
     <div class="detail-tab-pane ${state.detailTab === 'overview' ? '' : 'hidden'}" data-detail-pane="overview">
@@ -1279,6 +1523,14 @@ function renderMatchDetail(data) {
         ${match.description ? `<p style="margin:12px 0 0; color:var(--ink-secondary);">${escapeHtml(match.description)}</p>` : ''}
       </div>
     </div>
+
+    ${
+      showReviewsTab
+        ? `<div class="detail-tab-pane ${state.detailTab === 'reviews' ? '' : 'hidden'}" data-detail-pane="reviews">
+            ${reviewsTabHtml}
+          </div>`
+        : ''
+    }
 
     <div class="detail-tab-pane ${state.detailTab === 'roster' ? '' : 'hidden'}" data-detail-pane="roster">
       ${interactiveSections.rosterBody}
@@ -1554,6 +1806,118 @@ function bindDetailEvents(match) {
       await openMatchDetail(match.id);
     } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); showToast(err.message, 'error'); }
   });
+
+  // --- Post-match Player Review & POM Events ---
+  document.getElementById('reviewLoginBtn')?.addEventListener('click', () => { closeDetailModal(); openAuthModal(); });
+
+  document.querySelectorAll('.pom-vote-action').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const errBox = document.getElementById('pomActionError');
+      errBox?.classList.add('hidden');
+      try {
+        const res = await api(`/api/matches/${match.id}/pom`, {
+          method: 'POST',
+          body: { nomineeId: Number(btn.dataset.nomineeId) },
+        });
+        showToast(`🏆 ${res.nominee.name}님에게 오늘의 POM 투표 완료! (매너 온도 ${Number(res.nominee.mannerTemp).toFixed(1)}°C)`);
+        await syncCurrentUser();
+        await loadAllOverview();
+        await openMatchDetail(match.id, 'reviews');
+      } catch (err) {
+        if (errBox) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  const reviewForm = document.getElementById('playerReviewForm');
+  if (reviewForm) {
+    let sentiment = 'GOOD';
+    let skillRating = 5;
+    const selectedSkill = new Set();
+    const selectedManner = new Set();
+    const selectedBad = new Set();
+
+    const syncStars = () => {
+      reviewForm.querySelectorAll('#reviewStarPicker .star-btn').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.star) <= skillRating);
+      });
+      const lbl = document.getElementById('reviewStarLabel');
+      if (lbl) lbl.textContent = `${skillRating} / 5점`;
+    };
+
+    reviewForm.querySelectorAll('#reviewStarPicker .star-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        skillRating = Number(btn.dataset.star);
+        syncStars();
+      });
+    });
+
+    reviewForm.querySelectorAll('#sentimentToggle .sentiment-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sentiment = btn.dataset.sentiment;
+        reviewForm.querySelectorAll('#sentimentToggle .sentiment-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        document.getElementById('skillTagsSection')?.classList.toggle('hidden', sentiment === 'BAD');
+        document.getElementById('mannerTagsSection')?.classList.toggle('hidden', sentiment === 'BAD');
+        document.getElementById('badTagsSection')?.classList.toggle('hidden', sentiment !== 'BAD');
+        skillRating = sentiment === 'GOOD' ? 5 : 2;
+        syncStars();
+      });
+    });
+
+    reviewForm.querySelectorAll('.tag-pick-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const group = chip.dataset.tagGroup;
+        const code = chip.dataset.tag;
+        const targetSet = group === 'skill' ? selectedSkill : group === 'manner' ? selectedManner : selectedBad;
+        if (targetSet.has(code)) {
+          targetSet.delete(code);
+          chip.classList.remove('selected');
+        } else {
+          if (targetSet.size >= 3) {
+            showToast('각 항목당 최대 3개까지 선택할 수 있습니다.', 'error');
+            return;
+          }
+          targetSet.add(code);
+          chip.classList.add('selected');
+        }
+      });
+    });
+
+    const commentInput = document.getElementById('reviewCommentInput');
+    const commentCount = document.getElementById('reviewCommentCount');
+    commentInput?.addEventListener('input', () => {
+      if (commentCount) commentCount.textContent = `${commentInput.value.length} / 120`;
+    });
+
+    reviewForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById('reviewFormError');
+      errBox?.classList.add('hidden');
+      const revieweeId = Number(document.getElementById('revieweeSelect')?.value);
+      const comment = commentInput ? commentInput.value.trim() : '';
+      const body = {
+        revieweeId,
+        sentiment,
+        skillRating,
+        skillTags: sentiment === 'GOOD' ? Array.from(selectedSkill) : [],
+        mannerTags: sentiment === 'GOOD' ? Array.from(selectedManner) : Array.from(selectedBad),
+        comment,
+      };
+      try {
+        const res = await api(`/api/matches/${match.id}/reviews`, { method: 'POST', body });
+        const deltaStr = `${res.tempDelta >= 0 ? '+' : ''}${Number(res.tempDelta).toFixed(1)}°C`;
+        showToast(`${res.reviewee.name}님 평가 등록 완료! (매너 온도 ${deltaStr} → ${Number(res.reviewee.mannerTemp).toFixed(1)}°C)`);
+        await syncCurrentUser();
+        await loadAllOverview();
+        if (state.view === 'mine') await loadMyParticipations();
+        await openMatchDetail(match.id, 'reviews');
+      } catch (err) {
+        if (errBox) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
+        showToast(err.message, 'error');
+      }
+    });
+  }
 }
 
 function closeDetailModal() {
@@ -1599,9 +1963,13 @@ function renderScoutProfiles(profiles) {
       const isMine = state.user && state.user.id === p.userId;
       const mannerTag = p.penaltyActive
         ? `<span class="tag tag-rose">페널티 제한</span>`
-        : p.noShowCount === 0
-          ? `<span class="tag tag-green">출석 ${p.attendedCount}회 · 노쇼 0회</span>`
-          : `<span class="tag tag-amber">출석 ${p.attendedCount}회 · 노쇼 ${p.noShowCount}회</span>`;
+        : `${renderMannerBadge(p.mannerTemp)}${p.pomCount > 0 ? ` <span class="tag tag-green">🏆 POM ${p.pomCount}</span>` : ''}`;
+      const topTagsHtml =
+        p.topTags && p.topTags.length > 0
+          ? `<div class="profile-tags-mini">${p.topTags
+              .map((t) => `<span class="praise-chip ${t.category === 'SKILL' ? 'skill' : ''}">${escapeHtml(t.label)}</span>`)
+              .join('')}</div>`
+          : '';
 
       let footerAction = `<span class="muted">호스트·팀장 로그인 시 제안 가능</span>`;
       if (isMine) {
@@ -1617,10 +1985,10 @@ function renderScoutProfiles(profiles) {
               <div class="pos-badge pos-${escapeHtml(p.position)}">${escapeHtml(POSITION_SHORT_LABELS[p.position] || p.position)}</div>
               <div>
                 <div style="font-weight:800;font-size:1.02rem;">${escapeHtml(p.userName)}</div>
-                <div class="muted">@${escapeHtml(p.username)} · ${formatFootForSport(p.sport, p.preferredFoot)}</div>
+                <div class="muted">@${escapeHtml(p.username)} · ${formatFootForSport(p.sport, p.preferredFoot)} · 출석 ${p.attendedCount}회${p.avgSkillRating ? ` · ★ ${p.avgSkillRating}` : ''}</div>
               </div>
             </div>
-            ${mannerTag}
+            <div class="action-row">${mannerTag}</div>
           </div>
 
           <div class="tag-row">
@@ -1628,6 +1996,7 @@ function renderScoutProfiles(profiles) {
             <span class="tag tag-neutral">${POSITION_FULL_LABELS[p.position] || p.position}</span>
             <span class="tag tag-neutral">${SKILL_LABELS[p.skillLevel] || p.skillLevel}</span>
           </div>
+          ${topTagsHtml}
 
           <div class="profile-resume-box">
             <div class="resume-row">
@@ -1908,7 +2277,80 @@ async function loadTeams() {
   }
 }
 
+function renderMyReputationCard() {
+  const host = document.getElementById('myReputationCard');
+  if (!host) return;
+  const rep = state.myReputation;
+  if (!state.user || !rep) {
+    host.innerHTML = '';
+    return;
+  }
+  const tone = mannerToneClass(rep.mannerTemp);
+  const pct = Math.max(4, Math.min(100, Number(rep.mannerTemp)));
+  const tagsHtml =
+    rep.topTags && rep.topTags.length > 0
+      ? `<div class="tag-row">${rep.topTags
+          .map(
+            (t) =>
+              `<span class="praise-chip ${t.category === 'SKILL' ? 'skill' : ''}">${escapeHtml(t.label)} <strong class="num">×${t.count}</strong></span>`
+          )
+          .join('')}</div>`
+      : `<p class="muted" style="margin:0;">완료된 경기에 출석하고 동료 평가를 받으면 대표 칭찬 태그가 쌓입니다.</p>`;
+
+  const commentsHtml =
+    rep.recentReviews && rep.recentReviews.length > 0
+      ? `<div class="stack">${rep.recentReviews
+          .slice(0, 3)
+          .map(
+            (r) => `
+              <div class="review-comment-bubble" style="${r.sentiment === 'BAD' ? 'border-left-color:var(--rose);background:#fff1f2;' : ''}">
+                <div style="font-weight:700;font-size:0.8rem;margin-bottom:3px;color:var(--ink-secondary);">
+                  ${escapeHtml(r.matchTitle || '완료된 매치')} · ${escapeHtml(r.reviewerName)} · ${renderStarsHtml(r.skillRating)}
+                </div>
+                <div>${r.comment ? `“${escapeHtml(r.comment)}”` : (r.mannerTags || []).concat(r.skillTags || []).map((c) => REVIEW_TAG_LABELS[c] || c).join(' · ')}</div>
+              </div>`
+          )
+          .join('')}</div>`
+      : `<p class="muted" style="margin:0;">아직 받은 한 줄 코멘트가 없습니다. 완료된 매치에서 동료들과 서로 평가를 주고받아보세요!</p>`;
+
+  host.innerHTML = `
+    <div class="reputation-card">
+      <div class="rep-top">
+        <div class="rep-temp-block">
+          <div class="rep-temp-head">
+            <span class="rep-temp-value ${tone} num">${Number(rep.mannerTemp).toFixed(1)}°C</span>
+            <span class="manner-pill ${tone}">${escapeHtml(rep.mannerGrade?.label || '기본 매너')}</span>
+            <span class="muted">시작 온도 36.5°C</span>
+          </div>
+          <div class="rep-temp-bar-wrap" title="매너 온도 ${Number(rep.mannerTemp).toFixed(1)}°C">
+            <div class="rep-temp-fill ${tone}" style="width:${pct}%"></div>
+            <div class="rep-temp-base" title="기본 온도 36.5°C"></div>
+          </div>
+          <div class="rep-temp-scale num"><span>0°C</span><span>기본 36.5°C</span><span>99.9°C</span></div>
+        </div>
+        <div class="rep-stats-grid">
+          <div class="rep-stat-box"><span class="rep-stat-label">출석 완료</span><span class="rep-stat-num num">${rep.attendedCount}경기</span></div>
+          <div class="rep-stat-box"><span class="rep-stat-label">출석률</span><span class="rep-stat-num num">${rep.attendanceRate}%</span></div>
+          <div class="rep-stat-box"><span class="rep-stat-label">🏆 POM 득표</span><span class="rep-stat-num num">${rep.pomCount}표</span></div>
+          <div class="rep-stat-box"><span class="rep-stat-label">실력 평점</span><span class="rep-stat-num num">${rep.avgSkillRating ? `★ ${rep.avgSkillRating}` : '-'}</span></div>
+        </div>
+      </div>
+      <div class="rep-body-grid">
+        <div class="rep-subbox">
+          <h4>받은 실력 · 매너 칭찬 태그 TOP</h4>
+          ${tagsHtml}
+        </div>
+        <div class="rep-subbox">
+          <h4>최근 받은 한 줄 코멘트 (${rep.reviewCount}건)</h4>
+          ${commentsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 async function loadMyParticipations() {
+  renderMyReputationCard();
   document.getElementById('myTeamsRow').innerHTML = state.myTeams
     .map(
       (t) => `
@@ -1946,6 +2388,7 @@ async function loadMyParticipations() {
               <div class="muted num">${formatDateTime(p.matchStartTime)} ~ ${p.matchEndTime.slice(11, 16)} · ${escapeHtml(p.matchLocation)} · 포지션 ${p.position}</div>
             </div>
             <div class="action-row">
+              ${p.matchStatus === 'COMPLETED' && p.status === 'ATTENDED' ? `<button class="btn btn-green btn-sm open-review-btn" data-match-id="${p.matchId}">★ 선수 평가 · POM</button>` : ''}
               <button class="btn btn-outline btn-sm open-detail-btn" data-match-id="${p.matchId}">상세 보기</button>
               ${canCancel ? `<button class="btn btn-danger btn-sm mine-cancel-btn" data-part-id="${p.id}">취소</button>` : ''}
             </div>
@@ -1953,6 +2396,7 @@ async function loadMyParticipations() {
       })
       .join('');
 
+    wrap.querySelectorAll('.open-review-btn').forEach((btn) => btn.addEventListener('click', () => openMatchDetail(Number(btn.dataset.matchId), 'reviews')));
     wrap.querySelectorAll('.open-detail-btn').forEach((btn) => btn.addEventListener('click', () => openMatchDetail(Number(btn.dataset.matchId))));
     wrap.querySelectorAll('.mine-cancel-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1975,8 +2419,8 @@ async function loadAdminPanel() {
   const logsWrap = document.getElementById('adminLogsList');
   try {
     const [{ users }, { teams }, { logs }] = await Promise.all([api('/api/users'), api('/api/teams'), api('/api/audit-logs')]);
-    usersWrap.innerHTML = `<table><thead><tr><th>사용자</th><th>역할</th><th>노쇼</th><th>상태</th><th>조치</th></tr></thead><tbody>${users
-      .map((u) => `<tr><td><strong>${escapeHtml(u.name)}</strong><div class="muted">@${escapeHtml(u.username)}</div></td><td><span class="tag tag-neutral">${u.role}</span></td><td class="num">${u.noShowCount}회</td><td>${u.penaltyActive ? '<span class="tag tag-rose">참가 제한</span>' : '<span class="tag tag-green">정상</span>'}</td><td>${u.noShowCount > 0 || u.penaltyActive ? `<button class="btn btn-outline btn-sm reset-user-btn" data-id="${u.id}" data-name="${escapeHtml(u.name)}">해제</button>` : `<span class="muted">-</span>`}</td></tr>`)
+    usersWrap.innerHTML = `<table><thead><tr><th>사용자</th><th>역할</th><th>매너 온도</th><th>노쇼</th><th>상태</th><th>조치</th></tr></thead><tbody>${users
+      .map((u) => `<tr><td><strong>${escapeHtml(u.name)}</strong><div class="muted">@${escapeHtml(u.username)}</div></td><td><span class="tag tag-neutral">${u.role}</span></td><td>${renderMannerBadge(u.mannerTemp)}</td><td class="num">${u.noShowCount}회</td><td>${u.penaltyActive ? '<span class="tag tag-rose">참가 제한</span>' : '<span class="tag tag-green">정상</span>'}</td><td>${u.noShowCount > 0 || u.penaltyActive ? `<button class="btn btn-outline btn-sm reset-user-btn" data-id="${u.id}" data-name="${escapeHtml(u.name)}">해제</button>` : `<span class="muted">-</span>`}</td></tr>`)
       .join('')}</tbody></table>`;
 
     teamsWrap.innerHTML = `<table><thead><tr><th>팀명</th><th>전적</th><th>팀 노쇼</th><th>상태</th><th>조치</th></tr></thead><tbody>${teams
