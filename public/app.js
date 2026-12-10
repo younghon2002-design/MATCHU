@@ -210,7 +210,8 @@ const state = {
   homeCalYear: 2026,
   homeCalMonth: 11,
   homeRangeStep: 'start',
-  filters: { matchType: '', sport: '', status: '', search: '', dateFrom: '', dateTo: '', sort: 'soon' },
+  homeWeather: null,
+  filters: { matchType: '', sport: '', status: '', search: '', dateFrom: '', dateTo: '', indoorOnly: false, sort: 'soon' },
   scoutFilters: { sport: '', position: '', search: '' },
   offerTab: 'received',
   allMatches: [],
@@ -251,6 +252,29 @@ function closeAllPopovers() {
   document.getElementById('notifBellBtn')?.setAttribute('aria-expanded', 'false');
   document.getElementById('dateRangePopover')?.classList.add('hidden');
   document.getElementById('dateRangeBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('homeWeatherPopover')?.classList.add('hidden');
+  document.getElementById('homeWeatherBtn')?.setAttribute('aria-expanded', 'false');
+}
+
+function isIndoorLocation(loc) {
+  const text = String(loc || '');
+  if (/실내/.test(text)) return true;
+  if (/야외|인조잔디|대운동장|노천/.test(text)) return false;
+  if (/배드민턴장|실내체육관|돔/.test(text)) return true;
+  return false;
+}
+
+function getCardWeatherChipHtml(m) {
+  if (isIndoorLocation(m.location)) {
+    return `<span class="card-wx-chip indoor">🏟️ 실내</span>`;
+  }
+  const dayKey = (m.startTime || '').slice(0, 10);
+  const wx = state.homeWeather?.daily?.[dayKey];
+  if (!wx) return '';
+  if (wx.rainy) {
+    return `<span class="card-wx-chip rain num">${wx.icon} 우천 ${wx.rainProb}%</span>`;
+  }
+  return `<span class="card-wx-chip num">${wx.icon} ${wx.maxC}°C</span>`;
 }
 
 function destroyActiveLeafletMap() {
@@ -264,6 +288,7 @@ function syncFilterCountDot() {
   const count =
     (state.filters.sport ? 1 : 0) +
     (state.filters.status ? 1 : 0) +
+    (state.filters.indoorOnly ? 1 : 0) +
     (state.filters.sort && state.filters.sort !== 'soon' ? 1 : 0);
   const dot = document.getElementById('filterCountDot');
   const btn = document.getElementById('filterPopoverBtn');
@@ -605,6 +630,134 @@ async function loadAllOverview() {
     renderHomeRangeCalendar();
   } catch {}
   await loadMatches();
+  loadHomeWeatherForecast();
+}
+
+async function loadHomeWeatherForecast() {
+  try {
+    const data = await api('/api/weather/forecast');
+    state.homeWeather = data;
+    renderHomeWeatherUi();
+    if (state.allMatches.length > 0) {
+      renderDateRail(state.allMatches);
+      renderHomeRangeCalendar();
+      renderMatches(applyClientDateAndSort(state.matches.length ? state.matches : state.allMatches));
+    }
+  } catch {
+    // Graceful fallback: keep home usable even if weather endpoint fails
+  }
+}
+
+function renderHomeWeatherUi() {
+  const data = state.homeWeather;
+  const pillBtn = document.getElementById('homeWeatherBtn');
+  const pillIcon = document.getElementById('homeWeatherPillIcon');
+  const pillText = document.getElementById('homeWeatherPillText');
+  const heroSep = document.getElementById('heroWeatherSep');
+  const heroInline = document.getElementById('heroWeatherInline');
+  const pop = document.getElementById('homeWeatherPopover');
+
+  if (!data || !data.current) {
+    if (pillText) pillText.textContent = '전주 날씨';
+    if (pop) {
+      pop.innerHTML = `
+        <div class="muted" style="font-size:0.82rem;line-height:1.45;">
+          실시간 기상 정보를 잠시 불러오지 못했습니다. 실내 구장 필터는 바로 이용하실 수 있습니다.
+        </div>
+        <div class="hw-foot">
+          <span class="muted" style="font-size:0.74rem;">Open-Meteo</span>
+          <button type="button" class="btn btn-emerald btn-sm" id="hwIndoorToggleBtn">
+            ${state.filters.indoorOnly ? '✓ 실내 구장만 보는 중' : '🏟️ 실내 구장만 보기'}
+          </button>
+        </div>`;
+      pop.querySelector('#hwIndoorToggleBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleIndoorOnlyFilter();
+      });
+    }
+    return;
+  }
+
+  const cur = data.current;
+  const tempStr = cur.tempC != null ? `${Math.round(cur.tempC)}°C` : '-';
+  if (pillIcon) pillIcon.textContent = cur.icon || '🌤️';
+  if (pillText) pillText.textContent = `전주 ${tempStr}`;
+  pillBtn?.classList.toggle('is-rainy', cur.advisory?.level === 'warn');
+
+  if (heroSep && heroInline) {
+    const dustStr = cur.dust ? ` · 초미세 ${cur.dust.grade}` : '';
+    heroInline.textContent = `전주 현재 ${cur.icon || '🌤️'} ${tempStr}${dustStr}`;
+    heroSep.classList.remove('hidden');
+    heroInline.classList.remove('hidden');
+  }
+
+  if (!pop) return;
+  const upcomingDays = (data.dailyList || []).slice(0, 10);
+  const daysHtml = upcomingDays
+    .map((d) => {
+      const rainHigh = d.rainProb >= 60;
+      return `
+        <button type="button" class="hw-day-row" data-wx-date="${d.date}">
+          <strong class="num">${formatShortKoreanDate(d.date)}</strong>
+          <span>${d.icon} ${escapeHtml(d.condition)}</span>
+          <span class="hw-day-rain num ${rainHigh ? 'high' : ''}">💧 ${d.rainProb}%</span>
+          <span class="num" style="font-weight:700;">${d.minC}° / ${d.maxC}°</span>
+        </button>`;
+    })
+    .join('');
+
+  pop.innerHTML = `
+    <div class="hw-current-card">
+      <div class="hw-current-left">
+        <span class="hw-current-icon" aria-hidden="true">${cur.icon || '🌤️'}</span>
+        <div>
+          <div class="hw-current-temp num">${cur.tempC != null ? `${cur.tempC}°C` : '-'} · ${escapeHtml(cur.condition)}</div>
+          <div class="muted" style="font-size:0.76rem;margin-top:2px;">
+            ${escapeHtml(data.region || '전주 · 전북대')}${cur.dust ? ` · 초미세 ${cur.dust.grade}(${cur.dust.value})` : ''}
+          </div>
+        </div>
+      </div>
+      <span class="weather-advisory-pill">${escapeHtml(cur.advisory?.badge || '기상 안내')}</span>
+    </div>
+
+    <div style="font-size:0.78rem;font-weight:800;color:var(--ink-secondary);margin-bottom:6px;">
+      향후 구장 주간 예보 (날짜 클릭 시 해당 일자 필터)
+    </div>
+    <div class="hw-day-list">${daysHtml}</div>
+
+    <div class="hw-foot">
+      <span class="muted" style="font-size:0.73rem;">Open-Meteo${data.cached ? ' · 캐시' : ''}</span>
+      <button type="button" class="btn ${state.filters.indoorOnly ? 'btn-dark' : 'btn-emerald'} btn-sm" id="hwIndoorToggleBtn">
+        ${state.filters.indoorOnly ? '✓ 실내만 보기 해제' : '🏟️ 실내 구장만 보기'}
+      </button>
+    </div>
+  `;
+
+  pop.querySelectorAll('.hw-day-row[data-wx-date]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const d = btn.dataset.wxDate;
+      state.filters.dateFrom = d;
+      state.filters.dateTo = d;
+      state.homeRangeStep = 'start';
+      applyDateRangeAndRender();
+      closeAllPopovers();
+    });
+  });
+
+  pop.querySelector('#hwIndoorToggleBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleIndoorOnlyFilter();
+    closeAllPopovers();
+  });
+}
+
+function toggleIndoorOnlyFilter(forceVal = null) {
+  state.filters.indoorOnly = forceVal !== null ? Boolean(forceVal) : !state.filters.indoorOnly;
+  const chk = document.getElementById('indoorOnlyFilter');
+  if (chk) chk.checked = state.filters.indoorOnly;
+  renderHomeWeatherUi();
+  applyDateRangeAndRender();
 }
 
 function formatShortKoreanDate(isoDate) {
@@ -675,10 +828,14 @@ function renderDateRail(allMatches) {
     ...sortedDates.map((d) => {
       const dt = new Date(`${d}T00:00:00`);
       const mmdd = `${dt.getMonth() + 1}.${String(dt.getDate()).padStart(2, '0')} (${DAY_NAMES[dt.getDay()]})`;
+      const wx = state.homeWeather?.daily?.[d];
+      const wxMini = wx
+        ? `<span class="date-weather-mini num">${wx.icon} ${wx.rainy ? `${wx.rainProb}%` : `${wx.maxC}°`}</span>`
+        : '';
       return `
         <button class="date-pill" data-date="${d}">
           <span class="date-day">${mmdd}</span>
-          <span class="date-sub">${counts.get(d)}개 매치</span>
+          <span class="date-sub">${counts.get(d)}개 매치${wxMini}</span>
         </button>
       `;
     }),
@@ -738,10 +895,11 @@ function renderHomeRangeCalendar() {
       classes.push('is-single-day');
     }
 
+    const wx = state.homeWeather?.daily?.[iso];
     cellsHtml += `
-      <button type="button" class="${classes.join(' ')}" data-rcal-date="${iso}">
+      <button type="button" class="${classes.join(' ')}" data-rcal-date="${iso}" ${wx ? `title="${escapeHtml(wx.condition)} ${wx.minC}°~${wx.maxC}° (강수 ${wx.rainProb}%)"` : ''}>
         <span class="rcal-day-num num">${day}</span>
-        ${cnt > 0 ? `<span class="rcal-day-cnt num">${cnt}건</span>` : ''}
+        ${cnt > 0 || wx ? `<span class="rcal-day-meta">${wx ? `<span class="rcal-day-wx">${wx.icon}</span>` : ''}${cnt > 0 ? `<span class="rcal-day-cnt num">${cnt}건</span>` : ''}</span>` : ''}
       </button>`;
   }
 
@@ -968,7 +1126,7 @@ function renderHeroSpotlight(allMatches) {
 }
 
 function applyClientDateAndSort(list) {
-  const { dateFrom, dateTo } = state.filters;
+  const { dateFrom, dateTo, indoorOnly } = state.filters;
   let filtered = [...list];
   if (dateFrom && dateTo) {
     filtered = filtered.filter((m) => {
@@ -977,6 +1135,9 @@ function applyClientDateAndSort(list) {
     });
   } else if (dateFrom) {
     filtered = filtered.filter((m) => (m.startTime || '').startsWith(dateFrom));
+  }
+  if (indoorOnly) {
+    filtered = filtered.filter((m) => isIndoorLocation(m.location));
   }
 
   if (state.filters.sort === 'seats') {
@@ -994,19 +1155,22 @@ function applyClientDateAndSort(list) {
 }
 
 function resetMatchFilters() {
-  state.filters = { matchType: '', sport: '', status: '', search: '', dateFrom: '', dateTo: '', sort: 'soon' };
+  state.filters = { matchType: '', sport: '', status: '', search: '', dateFrom: '', dateTo: '', indoorOnly: false, sort: 'soon' };
   state.homeRangeStep = 'start';
   document.querySelectorAll('#modeSegment .mode-pill').forEach((b) => b.classList.toggle('active', b.dataset.matchType === ''));
   document.querySelectorAll('#sportChips .cat-tab').forEach((c) => c.classList.toggle('active', c.dataset.sport === ''));
   syncDateRailHighlights();
   syncDateRangeButtonLabel();
   renderHomeRangeCalendar();
+  renderHomeWeatherUi();
   const statusEl = document.getElementById('statusFilter');
   const sortEl = document.getElementById('sortFilter');
   const searchEl = document.getElementById('searchInput');
+  const indoorEl = document.getElementById('indoorOnlyFilter');
   if (statusEl) statusEl.value = '';
   if (sortEl) sortEl.value = 'soon';
   if (searchEl) searchEl.value = '';
+  if (indoorEl) indoorEl.checked = false;
   syncFilterCountDot();
   loadMatches();
 }
@@ -1027,6 +1191,7 @@ function renderActiveFilterBar() {
   if (state.filters.matchType) chips.push({ key: 'matchType', label: `유형: ${state.filters.matchType === 'MERCENARY' ? '용병 모집' : '팀 대결'}` });
   if (state.filters.sport) chips.push({ key: 'sport', label: `종목: ${SPORT_LABELS[state.filters.sport] || state.filters.sport}` });
   if (state.filters.status) chips.push({ key: 'status', label: `상태: ${MATCH_STATUS_LABELS[state.filters.status] || state.filters.status}` });
+  if (state.filters.indoorOnly) chips.push({ key: 'indoorOnly', label: '구장: 🏟️ 실내만' });
   if (state.filters.search) chips.push({ key: 'search', label: `검색: "${state.filters.search}"` });
   if (state.filters.sort && state.filters.sort !== 'soon') {
     chips.push({ key: 'sort', label: `정렬: ${state.filters.sort === 'seats' ? '잔여석 많은순' : '참가비 낮은순'}` });
@@ -1054,6 +1219,10 @@ function renderActiveFilterBar() {
         state.filters.dateTo = '';
         state.homeRangeStep = 'start';
         applyDateRangeAndRender();
+        return;
+      }
+      if (k === 'indoorOnly') {
+        toggleIndoorOnlyFilter(false);
         return;
       }
       state.filters[k] = k === 'sort' ? 'soon' : '';
@@ -1174,7 +1343,7 @@ function renderMatches(matches) {
               <h3>${escapeHtml(m.title)}</h3>
               <div class="meta-stack">
                 <div class="meta-row"><span class="num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span></div>
-                <div class="meta-row"><span>${escapeHtml(m.location)}</span></div>
+                <div class="meta-row"><span>${escapeHtml(m.location)}</span>${getCardWeatherChipHtml(m)}</div>
               </div>
               <div class="battle-card-foot">
                 <strong class="card-price-main num">팀당 ${formatWon(m.fee)}</strong>
@@ -1212,7 +1381,7 @@ function renderMatches(matches) {
           <div class="card-body">
             ${getCardUserBadgesHtml(m)}
             <h3>${escapeHtml(m.title)}</h3>
-            <div class="card-meta-clean">${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel} · ${escapeHtml(m.location)}</div>
+            <div class="card-meta-clean">${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel} · ${escapeHtml(m.location)}${getCardWeatherChipHtml(m)}</div>
             <div class="muted" style="font-size:0.8rem;">호스트 ${escapeHtml(m.hostName)}${m.scoreA !== null ? ` · 최종 ${m.scoreA}:${m.scoreB}` : ''}</div>
             <div class="card-price-main num">${formatWon(m.fee)}</div>
             <div class="capacity-block">
@@ -4062,6 +4231,24 @@ function bindEvents() {
   document.getElementById('popoverResetFilterBtn')?.addEventListener('click', () => {
     resetMatchFilters();
     closeAllPopovers();
+  });
+
+  const wxBtn = document.getElementById('homeWeatherBtn');
+  const wxPop = document.getElementById('homeWeatherPopover');
+  wxBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = wxPop.classList.contains('hidden');
+    closeAllPopovers();
+    if (isHidden) {
+      renderHomeWeatherUi();
+      wxPop.classList.remove('hidden');
+      wxBtn.setAttribute('aria-expanded', 'true');
+    }
+  });
+  wxPop?.addEventListener('click', (e) => e.stopPropagation());
+
+  document.getElementById('indoorOnlyFilter')?.addEventListener('change', (e) => {
+    toggleIndoorOnlyFilter(e.target.checked);
   });
 
   const rangeBtn = document.getElementById('dateRangeBtn');
