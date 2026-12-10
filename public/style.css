@@ -3430,9 +3430,14 @@ tbody tr:last-child td { border-bottom: none; }
 .hero-weather-inline {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  color: #d1fae5;
-  font-weight: 700;
+  gap: 5px;
+  color: #065f46;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #a7f3d0;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: 0.82rem;
 }
 .matchday-controls {
   display: inline-flex;
