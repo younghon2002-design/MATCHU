@@ -1743,3 +1743,89 @@ test('T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·
     await ctx.close();
   }
 });
+
+test('T30: 홈 화면용 주간·현재 날씨 프록시(/api/weather/forecast) 정상 매핑, TTL 캐시 히트 및 Fallback 격리 검증', async () => {
+  let calls = 0;
+  let failMode = false;
+
+  const mockFetch = async (url) => {
+    calls += 1;
+    if (failMode) throw new Error('FORECAST_TIMEOUT');
+    if (url.includes('air-quality-api.open-meteo.com')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ current: { pm2_5: 12 } }),
+      };
+    }
+    if (url.includes('api.open-meteo.com')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          current: {
+            temperature_2m: 4.3,
+            apparent_temperature: 1.8,
+            weather_code: 2,
+            wind_speed_10m: 7.5,
+            precipitation: 0,
+          },
+          daily: {
+            time: ['2026-12-10', '2026-12-11', '2026-12-12'],
+            weather_code: [2, 61, 0],
+            temperature_2m_max: [7.4, 6.2, 8.9],
+            temperature_2m_min: [-1.2, 1.1, -2.0],
+            precipitation_probability_max: [15, 80, 5],
+          },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const ctx = await startTestServer(':memory:', {
+    externalApiOptions: {
+      fetchImpl: mockFetch,
+      nowFn: () => new Date('2026-12-10T06:00:00Z'),
+      cacheTtlMs: 30 * 60 * 1000,
+    },
+  });
+
+  try {
+    // 1. 정상 조회: 현재 날씨 + 초미세먼지 + 3일 일별 요약(12/11 우천 판정)
+    const r1 = await ctx.req('GET', '/api/weather/forecast');
+    assert.equal(r1.status, 200);
+    assert.equal(r1.data.source, 'open-meteo');
+    assert.equal(r1.data.cached, false);
+    assert.equal(r1.data.current.tempC, 4.3);
+    assert.equal(r1.data.current.dust.grade, '좋음');
+    assert.equal(r1.data.daily['2026-12-11'].rainy, true);
+    assert.equal(r1.data.daily['2026-12-11'].rainProb, 80);
+    assert.equal(r1.data.daily['2026-12-12'].rainy, false);
+    const firstCalls = calls;
+    assert.equal(firstCalls, 2);
+
+    // 2. 재조회 시 TTL 캐시 히트 (외부 호출 증가 0)
+    const r2 = await ctx.req('GET', '/api/weather/forecast');
+    assert.equal(r2.status, 200);
+    assert.equal(r2.data.cached, true);
+    assert.equal(calls, firstCalls);
+  } finally {
+    await ctx.close();
+  }
+
+  // 3. 외부 API 장애 시 200 OK Fallback 응답 (홈 로딩 차단 없음)
+  failMode = true;
+  const ctxFail = await startTestServer(':memory:', {
+    externalApiOptions: { fetchImpl: mockFetch },
+  });
+  try {
+    const rFail = await ctxFail.req('GET', '/api/weather/forecast');
+    assert.equal(rFail.status, 200);
+    assert.equal(rFail.data.source, 'fallback');
+    assert.equal(rFail.data.current, null);
+    assert.equal(rFail.data.errorReason, 'FORECAST_TIMEOUT');
+  } finally {
+    await ctxFail.close();
+  }
+});
