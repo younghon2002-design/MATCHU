@@ -1720,15 +1720,32 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           throw conflict('INVALID_STATE', '경기가 완료된(COMPLETED) 매치에서만 선수 평가를 남길 수 있습니다.');
         }
 
-        const isHost = match.hostId === actor.id;
-        const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
-        if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
-          throw forbidden('NOT_ELIGIBLE_REVIEWER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 평가할 수 있습니다.');
-        }
+        if (match.matchType === 'TEAM_BATTLE') {
+          if (match.awayNoShow) {
+            throw conflict('FORFEIT_NO_REVIEW', '원정 팀 노쇼 부전승 경기에서는 선수 평가를 남길 수 없습니다.');
+          }
+          const squadIds = new Set([
+            ...(match.homeTeamId ? repo.listTeamMembers(match.homeTeamId) : []),
+            ...(match.awayTeamId ? repo.listTeamMembers(match.awayTeamId) : []),
+          ].map((m) => m.userId));
+          const isHost = match.hostId === actor.id;
+          if (!isHost && !squadIds.has(actor.id)) {
+            throw forbidden('NOT_ELIGIBLE_REVIEWER', '해당 팀 대결의 홈·원정 팀 소속 멤버 또는 호스트만 평가할 수 있습니다.');
+          }
+          if (!squadIds.has(revieweeId)) {
+            throw conflict('REVIEWEE_NOT_ATTENDED', '해당 팀 대결에 출전한 홈·원정 팀 멤버만 평가 대상으로 선택할 수 있습니다.');
+          }
+        } else {
+          const isHost = match.hostId === actor.id;
+          const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
+          if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
+            throw forbidden('NOT_ELIGIBLE_REVIEWER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 평가할 수 있습니다.');
+          }
 
-        const revieweeParticipation = repo.findParticipationByMatchAndUser(matchId, revieweeId);
-        if (!revieweeParticipation || revieweeParticipation.status !== 'ATTENDED') {
-          throw conflict('REVIEWEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 평가 대상으로 선택할 수 있습니다.');
+          const revieweeParticipation = repo.findParticipationByMatchAndUser(matchId, revieweeId);
+          if (!revieweeParticipation || revieweeParticipation.status !== 'ATTENDED') {
+            throw conflict('REVIEWEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 평가 대상으로 선택할 수 있습니다.');
+          }
         }
 
         const dup = repo.findPlayerReview(matchId, actor.id, revieweeId);
@@ -1785,15 +1802,32 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           throw conflict('INVALID_STATE', '경기가 완료된(COMPLETED) 매치에서만 POM 투표를 할 수 있습니다.');
         }
 
-        const isHost = match.hostId === actor.id;
-        const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
-        if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
-          throw forbidden('NOT_ELIGIBLE_VOTER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 POM 투표에 참여할 수 있습니다.');
-        }
+        if (match.matchType === 'TEAM_BATTLE') {
+          if (match.awayNoShow) {
+            throw conflict('FORFEIT_NO_REVIEW', '원정 팀 노쇼 부전승 경기에서는 POM 투표를 진행할 수 없습니다.');
+          }
+          const squadIds = new Set([
+            ...(match.homeTeamId ? repo.listTeamMembers(match.homeTeamId) : []),
+            ...(match.awayTeamId ? repo.listTeamMembers(match.awayTeamId) : []),
+          ].map((m) => m.userId));
+          const isHost = match.hostId === actor.id;
+          if (!isHost && !squadIds.has(actor.id)) {
+            throw forbidden('NOT_ELIGIBLE_VOTER', '해당 팀 대결의 홈·원정 팀 소속 멤버 또는 호스트만 POM 투표에 참여할 수 있습니다.');
+          }
+          if (!squadIds.has(nomineeId)) {
+            throw conflict('NOMINEE_NOT_ATTENDED', '해당 팀 대결에 출전한 홈·원정 팀 멤버만 POM 후보로 투표할 수 있습니다.');
+          }
+        } else {
+          const isHost = match.hostId === actor.id;
+          const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
+          if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
+            throw forbidden('NOT_ELIGIBLE_VOTER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 POM 투표에 참여할 수 있습니다.');
+          }
 
-        const nomineeParticipation = repo.findParticipationByMatchAndUser(matchId, nomineeId);
-        if (!nomineeParticipation || nomineeParticipation.status !== 'ATTENDED') {
-          throw conflict('NOMINEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 POM 후보로 투표할 수 있습니다.');
+          const nomineeParticipation = repo.findParticipationByMatchAndUser(matchId, nomineeId);
+          if (!nomineeParticipation || nomineeParticipation.status !== 'ATTENDED') {
+            throw conflict('NOMINEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 POM 후보로 투표할 수 있습니다.');
+          }
         }
 
         const existingVote = repo.findPomVote(matchId, actor.id);

@@ -8,6 +8,8 @@ import { createAuth } from './auth.js';
 import { createRepository } from './repository.js';
 import { createMatchService } from './match-service.js';
 import { AppError, badInput, forbidden, notFound } from './errors.js';
+import { getMinTeamMembers } from './sports.js';
+import { createExternalApiClient, resolveVenueLocation } from './external-api.js';
 
 const require = createRequire(import.meta.url);
 const swaggerDistDir = dirname(require.resolve('swagger-ui-dist/swagger-ui.css'));
@@ -34,6 +36,7 @@ export function createApp(db, options = {}) {
   const auth = createAuth(db, { jwtSecret, jwtExpiresIn });
   const repo = createRepository(db);
   const service = createMatchService(repo, { penaltyThreshold });
+  const externalApi = options.externalApi ?? createExternalApiClient(options.externalApiOptions);
 
   const app = express();
   app.disable('x-powered-by');
@@ -99,7 +102,25 @@ export function createApp(db, options = {}) {
     const pendingOffersCount = repo
       .listReceivedScoutOffers(req.user.id)
       .filter((o) => o.status === 'PENDING').length;
-    res.json({ user: req.user, myTeams, myProfile, myReputation, pendingOffersCount });
+    const notifications = repo.listUserNotifications(req.user.id);
+    res.json({
+      user: req.user,
+      myTeams,
+      myProfile,
+      myReputation,
+      pendingOffersCount,
+      notificationsCount: notifications.actionableCount,
+    });
+  });
+
+  app.get('/api/notifications', auth.requireAuth, (req, res) => {
+    res.json(repo.listUserNotifications(req.user.id));
+  });
+
+  app.get('/api/venues/search', async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const result = await externalApi.searchVenues(q);
+    res.json(result);
   });
 
   app.get('/api/users/:id/reputation', auth.optionalAuth, (req, res) => {
@@ -141,7 +162,20 @@ export function createApp(db, options = {}) {
     const team = repo.getTeamById(teamId);
     if (!team) throw notFound('팀');
     const members = repo.listTeamMembers(teamId);
-    res.json({ team, members });
+    const minRosterRequired = getMinTeamMembers(team.sport);
+    const recentMatches = repo.listTeamMatches(teamId, 6);
+    const myTeamIds = req.user ? new Set(repo.listUserTeams(req.user.id).map((t) => t.id)) : new Set();
+    res.json({
+      team: {
+        ...team,
+        isMember: myTeamIds.has(team.id),
+        isCaptain: req.user ? team.captainId === req.user.id : false,
+      },
+      members,
+      minRosterRequired,
+      rosterReady: members.length >= minRosterRequired,
+      recentMatches,
+    });
   });
 
   app.post('/api/teams', auth.requireAuth, (req, res) => {
@@ -200,9 +234,11 @@ export function createApp(db, options = {}) {
     const myParticipation = req.user
       ? participations.find((p) => p.userId === req.user.id) || null
       : null;
+    const venueGeo = resolveVenueLocation(match.location);
 
     res.json({
       match,
+      venueGeo,
       participations,
       challenges,
       homeTeamMembers,
@@ -213,6 +249,14 @@ export function createApp(db, options = {}) {
       myReviewedUserIds,
       logs,
     });
+  });
+
+  app.get('/api/matches/:id/weather', async (req, res) => {
+    const matchId = parsePositiveInt(req.params.id, '매치 ID');
+    const match = repo.getMatchById(matchId);
+    if (!match) throw notFound('매치');
+    const weather = await externalApi.getMatchWeather(match);
+    res.json(weather);
   });
 
   app.post('/api/matches', auth.requireAuth, (req, res) => {

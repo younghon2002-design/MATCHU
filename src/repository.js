@@ -66,6 +66,7 @@ function mapTeam(row) {
 
 function mapTeamMember(row) {
   if (!row) return null;
+  const mannerTemp = clampMannerTemp(row.user_manner_temp ?? 36.5);
   return {
     id: row.id,
     teamId: row.team_id,
@@ -74,6 +75,8 @@ function mapTeamMember(row) {
     userName: row.user_name,
     position: row.user_position,
     role: row.role,
+    mannerTemp,
+    mannerGrade: getMannerGrade(mannerTemp),
     noShowCount: row.user_no_show_count,
     penaltyActive: Boolean(row.user_penalty_active),
     joinedAt: row.joined_at,
@@ -367,6 +370,7 @@ export function createRepository(db) {
       const rows = db
         .prepare(`
           SELECT tm.*, u.username, u.name AS user_name, u.position AS user_position,
+                 u.manner_temp AS user_manner_temp,
                  u.no_show_count AS user_no_show_count, u.penalty_active AS user_penalty_active
           FROM team_members tm
           JOIN users u ON u.id = tm.user_id
@@ -375,6 +379,18 @@ export function createRepository(db) {
         `)
         .all(teamId);
       return rows.map(mapTeamMember);
+    },
+
+    listTeamMatches(teamId, limit = 6) {
+      const rows = db
+        .prepare(`
+          ${MATCH_SELECT_SQL}
+          WHERE m.match_type = 'TEAM_BATTLE' AND (m.home_team_id = ? OR m.away_team_id = ?)
+          ORDER BY m.start_time DESC, m.id DESC
+          LIMIT ?
+        `)
+        .all(teamId, teamId, limit);
+      return rows.map(mapMatch);
     },
 
     findTeamMember(teamId, userId) {
@@ -1254,6 +1270,9 @@ export function createRepository(db) {
         userId: user.id,
         name: user.name,
         username: user.username,
+        role: user.role,
+        position: user.position,
+        penaltyActive: user.penaltyActive,
         mannerTemp: user.mannerTemp,
         mannerGrade: user.mannerGrade,
         attendedCount,
@@ -1371,32 +1390,187 @@ export function createRepository(db) {
         }
       }
 
-      // 완료된 용병 매치의 미완료 평가 여부 계산
+      // 완료된 용병·팀 대결 매치의 미완료 평가 여부 계산
       const results = [...itemsByMatchId.values()].map((item) => {
         let canReview = false;
         let unreviewedCount = 0;
-        if (
-          item.matchType === 'MERCENARY' &&
-          item.matchStatus === 'COMPLETED' &&
-          (item.relation === 'HOST' || item.participationStatus === 'ATTENDED')
-        ) {
-          canReview = true;
-          const attended = db
-            .prepare("SELECT user_id FROM participations WHERE match_id = ? AND status = 'ATTENDED' AND user_id != ?")
-            .all(item.matchId, userId);
-          const reviewed = new Set(
-            db
-              .prepare('SELECT reviewee_id FROM player_reviews WHERE match_id = ? AND reviewer_id = ?')
-              .all(item.matchId, userId)
-              .map((r) => r.reviewee_id)
-          );
-          unreviewedCount = attended.filter((a) => !reviewed.has(a.user_id)).length;
+        if (item.matchStatus === 'COMPLETED') {
+          if (
+            item.matchType === 'MERCENARY' &&
+            (item.relation === 'HOST' || item.participationStatus === 'ATTENDED')
+          ) {
+            canReview = true;
+            const attended = db
+              .prepare("SELECT user_id FROM participations WHERE match_id = ? AND status = 'ATTENDED' AND user_id != ?")
+              .all(item.matchId, userId);
+            const reviewed = new Set(
+              db
+                .prepare('SELECT reviewee_id FROM player_reviews WHERE match_id = ? AND reviewer_id = ?')
+                .all(item.matchId, userId)
+                .map((r) => r.reviewee_id)
+            );
+            unreviewedCount = attended.filter((a) => !reviewed.has(a.user_id)).length;
+          } else if (item.matchType === 'TEAM_BATTLE' && !item.challengePending) {
+            const match = this.getMatchById(item.matchId);
+            if (match && !match.awayNoShow && match.homeTeamId && match.awayTeamId) {
+              const squadIds = new Set(
+                [...this.listTeamMembers(match.homeTeamId), ...this.listTeamMembers(match.awayTeamId)].map((m) => m.userId)
+              );
+              if (match.hostId === userId || squadIds.has(userId)) {
+                canReview = true;
+                const reviewed = new Set(
+                  db
+                    .prepare('SELECT reviewee_id FROM player_reviews WHERE match_id = ? AND reviewer_id = ?')
+                    .all(item.matchId, userId)
+                    .map((r) => r.reviewee_id)
+                );
+                unreviewedCount = [...squadIds].filter((uid) => uid !== userId && !reviewed.has(uid)).length;
+              }
+            }
+          }
         }
         return { ...item, canReview, unreviewedCount };
       });
 
       results.sort((a, b) => (a.startTime || '').localeCompare(b.startTime || '') || a.matchId - b.matchId);
       return results;
+    },
+
+    listUserNotifications(userId) {
+      const items = [];
+
+      // 1. 내가 호스트인 팀 대결 매치에 도착한 대기 중(PENDING) 대결 신청
+      const pendingChallenges = db
+        .prepare(`
+          SELECT c.id, c.match_id, c.message, c.created_at,
+                 m.title AS match_title, m.start_time AS match_start_time,
+                 ct.name AS challenger_team_name
+          FROM match_challenges c
+          JOIN matches m ON m.id = c.match_id
+          JOIN teams ct ON ct.id = c.challenger_team_id
+          WHERE m.host_id = ? AND c.status = 'PENDING' AND m.status = 'RECRUITING'
+          ORDER BY c.id DESC
+          LIMIT 8
+        `)
+        .all(userId);
+      for (const c of pendingChallenges) {
+        items.push({
+          id: `challenge-${c.id}`,
+          type: 'PENDING_CHALLENGE',
+          badge: '대결 신청',
+          priority: 1,
+          title: `${c.challenger_team_name} 팀이 대결을 신청했습니다`,
+          body: `${c.match_title} · "${String(c.message || '').slice(0, 48)}"`,
+          createdAt: c.created_at,
+          matchId: c.match_id,
+          targetTab: 'challenges',
+          action: 'OPEN_MATCH',
+        });
+      }
+
+      // 2. 나에게 도착한 대기 중(PENDING) FA 스카우트 제안
+      const pendingOffers = this.listReceivedScoutOffers(userId).filter((o) => o.status === 'PENDING');
+      for (const o of pendingOffers.slice(0, 8)) {
+        const isMatchInvite = o.offerType === 'MATCH_INVITE';
+        items.push({
+          id: `offer-${o.id}`,
+          type: 'SCOUT_OFFER',
+          badge: isMatchInvite ? '매치 초대' : '팀 영입',
+          priority: 1,
+          title: `${o.senderName}님의 ${isMatchInvite ? '매치 용병 초대' : '크루 영입 제안'}`,
+          body: isMatchInvite
+            ? `${o.targetMatchTitle || '매치 초대'} · 제안함에서 수락/거절`
+            : `${o.targetTeamName || '크루 영입'} · 제안함에서 수락/거절`,
+          createdAt: o.createdAt,
+          matchId: o.targetMatchId,
+          teamId: o.targetTeamId,
+          action: 'OPEN_OFFERS',
+        });
+      }
+
+      // 3. 완료되었는데 아직 평가할 동료가 남은 매치
+      const scheduleItems = this.listUserSchedule(userId).filter((s) => s.canReview && s.unreviewedCount > 0);
+      for (const s of scheduleItems.slice(0, 5)) {
+        items.push({
+          id: `review-${s.matchId}`,
+          type: 'UNREVIEWED_MATCH',
+          badge: '평가 대기',
+          priority: 2,
+          title: `${s.title} 동료 평가를 남겨주세요`,
+          body: `아직 평가하지 않은 동료 ${s.unreviewedCount}명 · 매너 온도 & POM 반영`,
+          createdAt: s.endTime || s.startTime,
+          matchId: s.matchId,
+          targetTab: 'reviews',
+          action: 'OPEN_MATCH',
+        });
+      }
+
+      // 4. 최근 대기열 자동 승급 (AUTO_PROMOTE)
+      const promotions = db
+        .prepare(`
+          SELECT l.id, l.match_id, l.reason, l.created_at, m.title AS match_title
+          FROM match_audit_logs l
+          LEFT JOIN matches m ON m.id = l.match_id
+          WHERE l.target_user_id = ? AND l.action = 'AUTO_PROMOTE'
+          ORDER BY l.id DESC
+          LIMIT 3
+        `)
+        .all(userId);
+      for (const p of promotions) {
+        items.push({
+          id: `promo-${p.id}`,
+          type: 'AUTO_PROMOTED',
+          badge: '자동 승급',
+          priority: 3,
+          title: `${p.match_title || '매치'} 참가 확정 승급!`,
+          body: p.reason || '대기열 1순위에서 참가 확정으로 자동 승급되었습니다.',
+          createdAt: p.created_at,
+          matchId: p.match_id,
+          action: 'OPEN_MATCH',
+        });
+      }
+
+      // 5. 내가 팀장인 팀의 대결 수락/거절 결과
+      const myCaptainTeams = this.listUserTeams(userId).filter((t) => t.captainId === userId);
+      if (myCaptainTeams.length > 0) {
+        const teamIds = myCaptainTeams.map((t) => t.id);
+        const placeholders = teamIds.map(() => '?').join(',');
+        const challengeLogs = db
+          .prepare(`
+            SELECT l.id, l.match_id, l.action, l.reason, l.created_at, m.title AS match_title
+            FROM match_audit_logs l
+            LEFT JOIN matches m ON m.id = l.match_id
+            WHERE l.target_team_id IN (${placeholders})
+              AND l.action IN ('ACCEPT_CHALLENGE', 'REJECT_CHALLENGE', 'AUTO_REJECT_CHALLENGE')
+            ORDER BY l.id DESC
+            LIMIT 3
+          `)
+          .all(...teamIds);
+        for (const cl of challengeLogs) {
+          const accepted = cl.action === 'ACCEPT_CHALLENGE';
+          items.push({
+            id: `chal-log-${cl.id}`,
+            type: 'CHALLENGE_UPDATE',
+            badge: accepted ? '대결 성사' : '대결 안내',
+            priority: 3,
+            title: accepted
+              ? `${cl.match_title || '팀 대결'}이 성사되었습니다!`
+              : `${cl.match_title || '팀 대결'} 신청 결과 안내`,
+            body: cl.reason || (accepted ? '상대 팀과 대결이 확정되었습니다.' : '대결 신청이 종료되었습니다.'),
+            createdAt: cl.created_at,
+            matchId: cl.match_id,
+            action: 'OPEN_MATCH',
+          });
+        }
+      }
+
+      items.sort((a, b) => a.priority - b.priority || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      const actionableCount = items.filter((i) => i.priority <= 2).length;
+      return {
+        totalCount: items.length,
+        actionableCount,
+        items,
+      };
     },
   };
 }
