@@ -83,7 +83,7 @@ npm start
 
 ---
 
-## 5. 자동화 테스트 실행 (`29/29 PASS`)
+## 5. 자동화 테스트 실행 (`30/30 PASS`)
 
 ```bash
 npm test
@@ -102,6 +102,7 @@ npm test
 - **T27**: 팀 대결(`TEAM_BATTLE`) 완료 후 홈·원정 소속 멤버 간 선수 평가·POM 투표, 미출전 제3자 `403` 차단 및 원정 노쇼 부전승 평가 차단(`409`) 검증
 - **T28**: 인앱 알림 센터(`/api/notifications`), 팀 상세 로스터(`/api/teams/:id`) 및 선수 매너 평판 조회(`/api/users/:id/reputation`) 검증
 - **T29**: 외부 날씨 API 프록시(`/api/matches/:id/weather`) 정상 매핑(우천 주의·실내 구장 판정)·30분 TTL 캐시 히트·외부 API 장애 시 `200 OK` Fallback 격리 및 구장 검색(`/api/venues/search`) 검증
+- **T30**: 홈 화면용 주간·현재 날씨 프록시(`/api/weather/forecast`) 정상 매핑(현재 기온·초미세먼지·16일 일별 요약)·30분 TTL 캐시 히트 및 장애 시 `200 OK` Fallback 격리 검증
 
 ---
 
