@@ -550,6 +550,95 @@ export function seedInitialData(db) {
     `).run(m7, userIds.player2, userIds.player1);
     insertLog.run(m7, null, userIds.player1, null, userIds.player2, 'VOTE_POM', null, 'VOTED', '오늘의 POM 투표 (+0.8°C)');
 
+    // 8~13. 12월 다양한 날짜·종목·구장 시연 매치 (홈 기간 캘린더 필터 & 실시간 날씨 체험용)
+    const m8 = Number(insertMatch.run(
+      userIds.host2, 'MERCENARY', 'ANY', null, null,
+      '토요일 저녁 전북대 6vs6 가벼운 풋살',
+      'FUTSAL',
+      '전북대 대운동장 인조잔디 A구장',
+      '주말 저녁 가볍게 땀 빼실 용병 모집합니다. 초보·중급 모두 환영!',
+      '2026-12-12T18:00',
+      '2026-12-12T20:00',
+      5000, 12, 4, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m8, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+    insertParticipation.run(m8, userIds.member1, 'FIXO', 'A', 'CONFIRMED', '2026-12-08T09:00:00.000Z');
+    insertParticipation.run(m8, userIds.member2, 'ALA', 'A', 'CONFIRMED', '2026-12-08T09:05:00.000Z');
+    insertParticipation.run(m8, userIds.member4, 'PIVO', 'B', 'CONFIRMED', '2026-12-08T09:10:00.000Z');
+    insertParticipation.run(m8, userIds.member6, 'GK', 'B', 'CONFIRMED', '2026-12-08T09:15:00.000Z');
+
+    const m9 = Number(insertMatch.run(
+      userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
+      '화요일 야간 전주 월드컵 보조구장 9vs9 축구',
+      'SOCCER',
+      '전주 월드컵경기장 보조구장',
+      '넓은 인조잔디 구장에서 9vs9 친선 축구! 포지션 균형 배정 진행합니다.',
+      '2026-12-15T19:30',
+      '2026-12-15T21:30',
+      7000, 18, 4, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m9, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+    insertParticipation.run(m9, userIds.member1, 'DF', 'A', 'CONFIRMED', '2026-12-08T10:00:00.000Z');
+    insertParticipation.run(m9, userIds.member3, 'MF', 'A', 'CONFIRMED', '2026-12-08T10:05:00.000Z');
+    insertParticipation.run(m9, userIds.member5, 'FW', 'B', 'CONFIRMED', '2026-12-08T10:10:00.000Z');
+    insertParticipation.run(m9, userIds.member7, 'GK', 'B', 'CONFIRMED', '2026-12-08T10:15:00.000Z');
+
+    const m10 = Number(insertMatch.run(
+      userIds.host2, 'MERCENARY', 'BEGINNER', null, null,
+      '목요일 실내 배드민턴 남녀 혼합 복식 용병',
+      'BADMINTON',
+      '덕진 실내 배드민턴장 1코트',
+      '겨울에도 쾌적한 실내 코트! 라켓 대여 가능하며 입문자도 편하게 참여하세요.',
+      '2026-12-17T20:00',
+      '2026-12-17T22:00',
+      4000, 8, 2, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m10, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+    insertParticipation.run(m10, userIds.member4, 'FRONT', 'A', 'CONFIRMED', '2026-12-08T11:00:00.000Z');
+    insertParticipation.run(m10, userIds.member8, 'BACK', 'B', 'CONFIRMED', '2026-12-08T11:05:00.000Z');
+
+    const m11 = Number(insertMatch.run(
+      userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
+      '불금 전북대 야외 코트 5vs5 풀코트 농구',
+      'BASKETBALL',
+      '전북대 체육관 야외 농구코트',
+      '금요일 저녁 풀코트 5vs5 픽업 게임! 가드·포워드·센터 전 포지션 환영합니다.',
+      '2026-12-18T19:00',
+      '2026-12-18T21:00',
+      3000, 10, 3, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m11, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+    insertParticipation.run(m11, userIds.member2, 'PG', 'A', 'CONFIRMED', '2026-12-08T12:00:00.000Z');
+    insertParticipation.run(m11, userIds.member5, 'SF', 'A', 'CONFIRMED', '2026-12-08T12:05:00.000Z');
+    insertParticipation.run(m11, userIds.member6, 'C', 'B', 'CONFIRMED', '2026-12-08T12:10:00.000Z');
+
+    const m12 = Number(insertMatch.run(
+      userIds.host2, 'TEAM_BATTLE', 'INTERMEDIATE', t2, null,
+      '[팀 대결] 덕진 유나이티드 크리스마스 이브 오전 친선전',
+      'FUTSAL',
+      '덕진 풋살파크 실내 1구장',
+      '크리스마스 이브 오전 실내 구장에서 깔끔하게 5vs5 친선 대결할 팀 찾습니다!',
+      '2026-12-24T10:00',
+      '2026-12-24T12:00',
+      20000, 10, 0, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m12, null, null, t2, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 상대 모집 개설');
+
+    const m13 = Number(insertMatch.run(
+      userIds.host1, 'MERCENARY', 'ANY', null, null,
+      '성탄절 오전 전주 혁신도시 5vs5 힐링 풋살',
+      'FUTSAL',
+      '전주 혁신도시 풋살아레나 1구장',
+      '크리스마스 아침 상쾌하게 한 경기 뛰고 하루 시작하실 용병 구합니다!',
+      '2026-12-25T10:00',
+      '2026-12-25T12:00',
+      6000, 10, 3, 'RECRUITING'
+    ).lastInsertRowid);
+    insertLog.run(m13, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설');
+    insertParticipation.run(m13, userIds.member1, 'FIXO', 'A', 'CONFIRMED', '2026-12-08T13:00:00.000Z');
+    insertParticipation.run(m13, userIds.member7, 'ALA', 'B', 'CONFIRMED', '2026-12-08T13:05:00.000Z');
+    insertParticipation.run(m13, userIds.member8, 'PIVO', 'B', 'CONFIRMED', '2026-12-08T13:10:00.000Z');
+
     db.exec('COMMIT');
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch {}
