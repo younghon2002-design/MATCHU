@@ -8,9 +8,9 @@ import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { validateProductionConfig } from '../src/config.js';
 
-async function startTestServer(dbPath = ':memory:') {
+async function startTestServer(dbPath = ':memory:', appOptions = {}) {
   const db = openDb(dbPath, { seed: true });
-  const { app } = createApp(db, { jwtSecret: 'test-secret-key-for-matchup-unit-tests-1234' });
+  const { app } = createApp(db, { jwtSecret: 'test-secret-key-for-matchup-unit-tests-1234', ...appOptions });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -1514,6 +1514,231 @@ test('T26: 팀 대결 종목별 최소 로스터 인원 검사 (풋살 5명·축
     const failAccept = await ctx.req('POST', `/api/challenges/${chTeam2.id}/accept`, { token: host1.accessToken });
     assert.equal(failAccept.status, 409);
     assert.equal(failAccept.data.error.code, 'INSUFFICIENT_TEAM_MEMBERS');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T27: 팀 대결(TEAM_BATTLE) 완료 후 소속 멤버 간 선수 평가·POM 투표, 제3자 403 차단 및 부전승 평가 차단', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host2 = await ctx.login('host2'); // 매치 #6(팀 #2 vs 팀 #3) 홈 팀장
+    const player1 = await ctx.login('player1'); // 팀 #3(원정) 팀장
+    const player2 = await ctx.login('player2'); // 미소속 제3자
+    const host1 = await ctx.login('host1'); // 매치 #5 홈 팀장
+
+    // 1. 매치 #6(팀 대결, CLOSED)을 4:2 정상 스코어로 완료
+    const compRes = await ctx.req('POST', '/api/matches/6/complete', {
+      token: host2.accessToken,
+      body: { scoreA: 4, scoreB: 2 },
+    });
+    assert.equal(compRes.status, 200);
+    assert.equal(compRes.data.match.status, 'COMPLETED');
+
+    // 2. 원정 팀 멤버(player1)가 홈 팀장(host2)에게 선수 평가 & POM 투표 성공
+    const revOk = await ctx.req('POST', '/api/matches/6/reviews', {
+      token: player1.accessToken,
+      body: {
+        revieweeId: host2.user.id,
+        sentiment: 'GOOD',
+        skillRating: 5,
+        skillTags: ['PASS_SENSE'],
+        mannerTags: ['FAIR_PLAY'],
+        comment: '깔끔한 팀 대결이었습니다! 다음에도 같이 차요.',
+      },
+    });
+    assert.equal(revOk.status, 201);
+    assert.ok(revOk.data.tempDelta > 0);
+
+    const pomOk = await ctx.req('POST', '/api/matches/6/pom', {
+      token: player1.accessToken,
+      body: { nomineeId: host2.user.id },
+    });
+    assert.equal(pomOk.status, 201);
+    assert.equal(pomOk.data.pomSummary.totalVotes, 1);
+
+    // 3. 경기에 출전하지 않은 제3자(host1 — 팀 #1 소속)는 403 NOT_ELIGIBLE_REVIEWER / NOT_ELIGIBLE_VOTER 차단
+    const revForbidden = await ctx.req('POST', '/api/matches/6/reviews', {
+      token: host1.accessToken,
+      body: { revieweeId: host2.user.id, sentiment: 'GOOD', skillRating: 5, mannerTags: ['FAIR_PLAY'] },
+    });
+    assert.equal(revForbidden.status, 403);
+    assert.equal(revForbidden.data.error.code, 'NOT_ELIGIBLE_REVIEWER');
+
+    const pomForbidden = await ctx.req('POST', '/api/matches/6/pom', {
+      token: host1.accessToken,
+      body: { nomineeId: host2.user.id },
+    });
+    assert.equal(pomForbidden.status, 403);
+    assert.equal(pomForbidden.data.error.code, 'NOT_ELIGIBLE_VOTER');
+
+    // 4. player1의 통합 일정에서도 매치 #6이 평가 가능(canReview: true)으로 표시되는지 확인
+    const sched = await ctx.req('GET', '/api/schedule/mine', { token: player1.accessToken });
+    const m6Sched = sched.data.items.find((i) => i.matchId === 6);
+    assert.ok(m6Sched);
+    assert.equal(m6Sched.canReview, true);
+    assert.ok(m6Sched.unreviewedCount >= 1);
+
+    // 5. 원정 노쇼 부전승 경기에서는 평가·POM 투표가 409 FORFEIT_NO_REVIEW로 차단됨
+    const m5 = await ctx.req('GET', '/api/matches/5');
+    const chTeam2 = m5.data.challenges.find((c) => c.challengerTeamId === 2);
+    await ctx.req('POST', `/api/challenges/${chTeam2.id}/accept`, { token: host1.accessToken });
+    const forfeitRes = await ctx.req('POST', '/api/matches/5/complete', {
+      token: host1.accessToken,
+      body: { awayNoShow: true },
+    });
+    assert.equal(forfeitRes.status, 200);
+
+    const revForfeit = await ctx.req('POST', '/api/matches/5/reviews', {
+      token: host1.accessToken,
+      body: { revieweeId: host2.user.id, sentiment: 'GOOD', skillRating: 4, mannerTags: ['FAIR_PLAY'] },
+    });
+    assert.equal(revForfeit.status, 409);
+    assert.equal(revForfeit.data.error.code, 'FORFEIT_NO_REVIEW');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T28: 인앱 알림 센터(/api/notifications), 팀 로스터 상세(/api/teams/:id) 및 선수 평판 프로필 조회 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const player1 = await ctx.login('player1');
+    const player3 = await ctx.login('player3');
+
+    // 1. host1 알림 센터에 매치 #5의 대기 중 대결 신청(PENDING_CHALLENGE) 2건이 잡혀야 함
+    const hostNotifs = await ctx.req('GET', '/api/notifications', { token: host1.accessToken });
+    assert.equal(hostNotifs.status, 200);
+    const challengeNotifs = hostNotifs.data.items.filter((i) => i.type === 'PENDING_CHALLENGE');
+    assert.equal(challengeNotifs.length, 2);
+    assert.ok(hostNotifs.data.actionableCount >= 2);
+
+    // 2. player1이 매치 #1을 취소하면 대기자 player3가 자동 승급되고, player3 알림에 AUTO_PROMOTED + 완료 매치 미평가 알림 포함
+    const p1Parts = await ctx.req('GET', '/api/participations/mine', { token: player1.accessToken });
+    const m1Part = p1Parts.data.participations.find((p) => p.matchId === 1);
+    await ctx.req('POST', `/api/participations/${m1Part.id}/cancel`, { token: player1.accessToken });
+
+    const p3Notifs = await ctx.req('GET', '/api/notifications', { token: player3.accessToken });
+    assert.equal(p3Notifs.status, 200);
+    assert.ok(p3Notifs.data.items.some((i) => i.type === 'AUTO_PROMOTED'));
+
+    // 3. 팀 상세(/api/teams/2)에 5명 로스터 + 매너 온도 + 최소 인원 충족 정보 + 최근 팀 대결이 함께 내려오는지 검증
+    const teamDetail = await ctx.req('GET', '/api/teams/2', { token: player1.accessToken });
+    assert.equal(teamDetail.status, 200);
+    assert.equal(teamDetail.data.members.length, 5);
+    assert.equal(teamDetail.data.minRosterRequired, 5);
+    assert.equal(teamDetail.data.rosterReady, true);
+    assert.ok(teamDetail.data.members.every((m) => typeof m.mannerTemp === 'number' && m.mannerGrade?.label));
+    assert.ok(Array.isArray(teamDetail.data.recentMatches) && teamDetail.data.recentMatches.length >= 1);
+
+    // 4. 선수 매너 평판 API(/api/users/:id/reputation)에 role, position, mannerTemp가 포함되는지 검증
+    const repRes = await ctx.req('GET', `/api/users/${player1.user.id}/reputation`);
+    assert.equal(repRes.status, 200);
+    assert.equal(repRes.data.reputation.username, 'player1');
+    assert.ok(repRes.data.reputation.role);
+    assert.ok(repRes.data.reputation.position);
+    assert.ok(typeof repRes.data.reputation.mannerTemp === 'number');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·TTL 캐시·장애 격리(Fallback) 및 구장 검색 검증', async () => {
+  let fetchCallCount = 0;
+  let shouldFailFetch = false;
+
+  const mockFetch = async (url) => {
+    fetchCallCount += 1;
+    if (shouldFailFetch) {
+      throw new Error('SIMULATED_NETWORK_DOWN');
+    }
+    if (url.includes('api.open-meteo.com')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          hourly: {
+            time: ['2026-12-20T18:00', '2026-12-20T19:00', '2026-12-20T20:00'],
+            temperature_2m: [4.2, 3.5, 2.8],
+            apparent_temperature: [1.5, 0.9, 0.2],
+            precipitation_probability: [20, 75, 40],
+            precipitation: [0, 1.8, 0.2],
+            weather_code: [2, 61, 3],
+            wind_speed_10m: [8.4, 12.6, 10.1],
+          },
+        }),
+      };
+    }
+    if (url.includes('air-quality-api.open-meteo.com')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          hourly: {
+            time: ['2026-12-20T19:00'],
+            pm2_5: [14],
+          },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => [] };
+  };
+
+  const ctx = await startTestServer(':memory:', {
+    externalApiOptions: {
+      fetchImpl: mockFetch,
+      nowFn: () => new Date('2026-12-18T12:00:00Z'),
+      cacheTtlMs: 30 * 60 * 1000,
+    },
+  });
+
+  try {
+    // 1. 매치 상세에 venueGeo 좌표·길찾기 링크가 포함되는지 확인
+    const detail = await ctx.req('GET', '/api/matches/1');
+    assert.equal(detail.status, 200);
+    assert.equal(detail.data.venueGeo.indoor, false);
+    assert.ok(detail.data.venueGeo.lat > 35 && detail.data.venueGeo.lng > 127);
+    assert.ok(detail.data.venueGeo.kakaoMapUrl.includes('map.kakao.com'));
+
+    // 2. 야외 매치 #1 날씨 조회 -> 강수확률 75% + WMO 61(비) -> 우천 주의 배지
+    const w1 = await ctx.req('GET', '/api/matches/1/weather');
+    assert.equal(w1.status, 200);
+    assert.equal(w1.data.source, 'open-meteo');
+    assert.equal(w1.data.cached, false);
+    assert.equal(w1.data.forecast.tempC, 3.5);
+    assert.equal(w1.data.forecast.rainProb, 75);
+    assert.equal(w1.data.advisory.level, 'warn');
+    assert.equal(w1.data.advisory.badge, '우천 주의');
+    const callsAfterFirst = fetchCallCount;
+    assert.ok(callsAfterFirst >= 1);
+
+    // 3. 동일 매치 재조회 시 TTL 캐시 히트 (외부 API 추가 호출 없음!)
+    const w1Cached = await ctx.req('GET', '/api/matches/1/weather');
+    assert.equal(w1Cached.status, 200);
+    assert.equal(w1Cached.data.cached, true);
+    assert.equal(fetchCallCount, callsAfterFirst);
+
+    // 4. 실내 구장 매치 #2 날씨 조회 -> 실내 구장 우천 무관 판정
+    const w2 = await ctx.req('GET', '/api/matches/2/weather');
+    assert.equal(w2.status, 200);
+    assert.equal(w2.data.venue.indoor, true);
+    assert.equal(w2.data.advisory.level, 'safe');
+    assert.ok(w2.data.advisory.badge.includes('실내 구장'));
+
+    // 5. 외부 API 장애 시에도 500 오류 없이 200 OK Fallback 응답 (장애 격리)
+    shouldFailFetch = true;
+    const w3Fallback = await ctx.req('GET', '/api/matches/3/weather');
+    assert.equal(w3Fallback.status, 200);
+    assert.equal(w3Fallback.data.source, 'fallback');
+    assert.equal(w3Fallback.data.forecast, null);
+    assert.equal(w3Fallback.data.errorReason, 'SIMULATED_NETWORK_DOWN');
+
+    // 6. 구장 검색 API(/api/venues/search) 전주 프리셋 검색 확인
+    const venues = await ctx.req('GET', '/api/venues/search?q=전북대');
+    assert.equal(venues.status, 200);
+    assert.ok(venues.data.results.length >= 2);
+    assert.ok(venues.data.results.some((v) => v.name.includes('전북대')));
   } finally {
     await ctx.close();
   }
