@@ -207,7 +207,10 @@ const state = {
   calYear: null,
   calMonth: null,
   calSelectedDate: '',
-  filters: { matchType: '', sport: '', status: '', search: '', date: '', sort: 'soon' },
+  homeCalYear: 2026,
+  homeCalMonth: 11,
+  homeRangeStep: 'start',
+  filters: { matchType: '', sport: '', status: '', search: '', dateFrom: '', dateTo: '', sort: 'soon' },
   scoutFilters: { sport: '', position: '', search: '' },
   offerTab: 'received',
   allMatches: [],
@@ -246,6 +249,8 @@ function closeAllPopovers() {
   document.getElementById('profileMenuBtn')?.setAttribute('aria-expanded', 'false');
   document.getElementById('notifPopover')?.classList.add('hidden');
   document.getElementById('notifBellBtn')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('dateRangePopover')?.classList.add('hidden');
+  document.getElementById('dateRangeBtn')?.setAttribute('aria-expanded', 'false');
 }
 
 function destroyActiveLeafletMap() {
@@ -271,12 +276,8 @@ function syncFilterCountDot() {
 
 function syncHeroCompact() {
   const banner = document.getElementById('heroBanner');
-  const toggleBtn = document.getElementById('heroToggleBtn');
   if (!banner) return;
-  banner.classList.toggle('hero-compact', Boolean(state.heroCompact));
-  if (toggleBtn) {
-    toggleBtn.textContent = state.heroCompact ? '안내 펼치기 ▾' : '안내 접기 ▴';
-  }
+  banner.classList.remove('hero-compact');
 }
 
 function escapeHtml(str) {
@@ -370,7 +371,7 @@ async function syncCurrentUser() {
     } else {
       state.myParticipations = [];
     }
-    if (!state.heroManuallyToggled) state.heroCompact = true;
+    if (!state.heroManuallyToggled) state.heroCompact = false;
   } catch {
     state.token = '';
     state.user = null;
@@ -592,9 +593,68 @@ async function loadAllOverview() {
     if (statMercEl) statMercEl.textContent = `${matches.filter((m) => m.matchType === 'MERCENARY' && ['RECRUITING', 'FULL'].includes(m.status)).length}`;
     if (statBattleEl) statBattleEl.textContent = `${matches.filter((m) => m.matchType === 'TEAM_BATTLE' && ['RECRUITING', 'CLOSED'].includes(m.status)).length}`;
     renderHeroSpotlight(matches);
+    if (matches.length > 0 && state.homeCalYear === 2026 && state.homeCalMonth === 11) {
+      const firstDate = (matches[0].startTime || '').slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(firstDate)) {
+        state.homeCalYear = Number(firstDate.slice(0, 4));
+        state.homeCalMonth = Number(firstDate.slice(5, 7)) - 1;
+      }
+    }
     renderDateRail(matches);
+    syncDateRangeButtonLabel();
+    renderHomeRangeCalendar();
   } catch {}
   await loadMatches();
+}
+
+function formatShortKoreanDate(isoDate) {
+  if (!isoDate) return '';
+  const dt = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return isoDate;
+  return `${dt.getMonth() + 1}.${String(dt.getDate()).padStart(2, '0')}(${DAY_NAMES[dt.getDay()]})`;
+}
+
+function syncDateRangeButtonLabel() {
+  const btn = document.getElementById('dateRangeBtn');
+  const label = document.getElementById('dateRangeLabel');
+  if (!btn || !label) return;
+  const { dateFrom, dateTo } = state.filters;
+  const hasRange = Boolean(dateFrom || dateTo);
+  btn.classList.toggle('has-range', hasRange);
+  if (!dateFrom && !dateTo) {
+    label.textContent = '기간 선택 · 전체';
+  } else if (dateFrom && dateTo && dateFrom !== dateTo) {
+    label.textContent = `${formatShortKoreanDate(dateFrom)} ~ ${formatShortKoreanDate(dateTo)}`;
+  } else {
+    label.textContent = `${formatShortKoreanDate(dateFrom || dateTo)}`;
+  }
+}
+
+function syncDateRailHighlights() {
+  const { dateFrom, dateTo } = state.filters;
+  const hasRange = Boolean(dateFrom || dateTo);
+  const start = dateFrom || dateTo;
+  const end = dateTo || dateFrom;
+  document.querySelectorAll('#dateRail .date-pill').forEach((btn) => {
+    const d = btn.dataset.date;
+    if (!d) {
+      btn.classList.toggle('active', !hasRange);
+      btn.classList.remove('in-range');
+      return;
+    }
+    const isEndpoint = hasRange && (d === start || d === end);
+    const isInside = hasRange && start !== end && d > start && d < end;
+    btn.classList.toggle('active', isEndpoint);
+    btn.classList.toggle('in-range', isInside);
+  });
+}
+
+function applyDateRangeAndRender() {
+  syncDateRangeButtonLabel();
+  syncDateRailHighlights();
+  renderHomeRangeCalendar();
+  renderActiveFilterBar();
+  renderMatches(applyClientDateAndSort(state.matches));
 }
 
 function renderDateRail(allMatches) {
@@ -608,7 +668,7 @@ function renderDateRail(allMatches) {
   const sortedDates = [...counts.keys()].sort();
 
   const pills = [
-    `<button class="date-pill ${state.filters.date === '' ? 'active' : ''}" data-date="">
+    `<button class="date-pill" data-date="">
       <span class="date-day">전체</span>
       <span class="date-sub">${allMatches.length}개 매치</span>
     </button>`,
@@ -616,7 +676,7 @@ function renderDateRail(allMatches) {
       const dt = new Date(`${d}T00:00:00`);
       const mmdd = `${dt.getMonth() + 1}.${String(dt.getDate()).padStart(2, '0')} (${DAY_NAMES[dt.getDay()]})`;
       return `
-        <button class="date-pill ${state.filters.date === d ? 'active' : ''}" data-date="${d}">
+        <button class="date-pill" data-date="${d}">
           <span class="date-day">${mmdd}</span>
           <span class="date-sub">${counts.get(d)}개 매치</span>
         </button>
@@ -625,13 +685,181 @@ function renderDateRail(allMatches) {
   ];
 
   rail.innerHTML = pills.join('');
+  syncDateRailHighlights();
   rail.querySelectorAll('.date-pill').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.filters.date = btn.dataset.date;
-      rail.querySelectorAll('.date-pill').forEach((b) => b.classList.toggle('active', b === btn));
-      renderActiveFilterBar();
-      renderMatches(applyClientDateAndSort(state.matches));
+      const d = btn.dataset.date;
+      state.filters.dateFrom = d;
+      state.filters.dateTo = d;
+      state.homeRangeStep = 'start';
+      applyDateRangeAndRender();
     });
+  });
+}
+
+function renderHomeRangeCalendar() {
+  const pop = document.getElementById('dateRangePopover');
+  if (!pop) return;
+
+  const year = state.homeCalYear;
+  const month = state.homeCalMonth;
+  const firstDow = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const counts = new Map();
+  for (const m of state.matches.length ? state.matches : state.allMatches) {
+    const dayKey = (m.startTime || '').slice(0, 10);
+    if (!dayKey) continue;
+    counts.set(dayKey, (counts.get(dayKey) || 0) + 1);
+  }
+
+  const { dateFrom, dateTo } = state.filters;
+  const matchedCount = applyClientDateAndSort(state.matches.length ? state.matches : state.allMatches).length;
+
+  let cellsHtml = '';
+  for (let i = 0; i < firstDow; i += 1) {
+    cellsHtml += `<div class="rcal-pad"></div>`;
+  }
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const dow = (firstDow + day - 1) % 7;
+    const cnt = counts.get(iso) || 0;
+    const classes = ['rcal-day'];
+    if (dow === 0) classes.push('is-sun');
+    if (dow === 6) classes.push('is-sat');
+    if (cnt > 0) classes.push('has-matches');
+
+    if (dateFrom && dateTo) {
+      if (dateFrom === dateTo && iso === dateFrom) classes.push('is-single-day');
+      else if (iso === dateFrom) classes.push('is-range-start');
+      else if (iso === dateTo) classes.push('is-range-end');
+      else if (iso > dateFrom && iso < dateTo) classes.push('is-in-range');
+    } else if (dateFrom && iso === dateFrom) {
+      classes.push('is-single-day');
+    }
+
+    cellsHtml += `
+      <button type="button" class="${classes.join(' ')}" data-rcal-date="${iso}">
+        <span class="rcal-day-num num">${day}</span>
+        ${cnt > 0 ? `<span class="rcal-day-cnt num">${cnt}건</span>` : ''}
+      </button>`;
+  }
+
+  const hintText =
+    state.homeRangeStep === 'end' && dateFrom
+      ? `시작일(${formatShortKoreanDate(dateFrom)}) 선택됨 · 종료일을 클릭해 기간을 지정하세요.`
+      : '시작일과 종료일을 차례로 클릭해 원하는 기간의 매치만 모아보세요.';
+
+  pop.innerHTML = `
+    <div class="rcal-endpoints">
+      <div class="rcal-end-box ${state.homeRangeStep === 'start' ? 'active' : ''}">
+        <span class="rcal-end-label">시작일</span>
+        <span class="rcal-end-val num">${dateFrom ? formatShortKoreanDate(dateFrom) : '전체'}</span>
+      </div>
+      <span class="rcal-arrow">→</span>
+      <div class="rcal-end-box ${state.homeRangeStep === 'end' ? 'active' : ''}">
+        <span class="rcal-end-label">종료일</span>
+        <span class="rcal-end-val num">${dateTo ? formatShortKoreanDate(dateTo) : '전체'}</span>
+      </div>
+    </div>
+
+    <div class="rcal-presets">
+      <button type="button" class="rcal-preset-btn" data-preset="all">전체 기간</button>
+      <button type="button" class="rcal-preset-btn" data-preset="week1">12/12 ~ 12/18</button>
+      <button type="button" class="rcal-preset-btn" data-preset="week2">12/19 ~ 12/23</button>
+      <button type="button" class="rcal-preset-btn" data-preset="xmas">성탄 연휴 (24~25)</button>
+    </div>
+
+    <div class="rcal-month-bar">
+      <button type="button" class="rcal-nav-btn" id="rcalPrevBtn" aria-label="이전 달">‹</button>
+      <span class="rcal-month-title num">${year}년 ${month + 1}월</span>
+      <button type="button" class="rcal-nav-btn" id="rcalNextBtn" aria-label="다음 달">›</button>
+    </div>
+
+    <div class="rcal-weekdays">
+      <span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span>
+    </div>
+    <div class="rcal-grid">${cellsHtml}</div>
+    <div class="rcal-hint">${escapeHtml(hintText)}</div>
+
+    <div class="rcal-foot">
+      <button type="button" class="btn btn-outline btn-sm" id="rcalResetBtn">초기화</button>
+      <button type="button" class="btn btn-dark btn-sm" id="rcalApplyBtn">선택 기간 매치 ${matchedCount}건 보기</button>
+    </div>
+  `;
+
+  pop.querySelector('#rcalPrevBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.homeCalMonth === 0) { state.homeCalYear -= 1; state.homeCalMonth = 11; }
+    else state.homeCalMonth -= 1;
+    renderHomeRangeCalendar();
+  });
+  pop.querySelector('#rcalNextBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.homeCalMonth === 11) { state.homeCalYear += 1; state.homeCalMonth = 0; }
+    else state.homeCalMonth += 1;
+    renderHomeRangeCalendar();
+  });
+
+  pop.querySelectorAll('.rcal-day[data-rcal-date]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const clicked = btn.dataset.rcalDate;
+      if (state.homeRangeStep === 'start' || !state.filters.dateFrom) {
+        state.filters.dateFrom = clicked;
+        state.filters.dateTo = clicked;
+        state.homeRangeStep = 'end';
+      } else {
+        if (clicked < state.filters.dateFrom) {
+          state.filters.dateTo = state.filters.dateFrom;
+          state.filters.dateFrom = clicked;
+        } else {
+          state.filters.dateTo = clicked;
+        }
+        state.homeRangeStep = 'start';
+      }
+      applyDateRangeAndRender();
+    });
+  });
+
+  pop.querySelectorAll('.rcal-preset-btn[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const p = btn.dataset.preset;
+      if (p === 'all') {
+        state.filters.dateFrom = '';
+        state.filters.dateTo = '';
+      } else if (p === 'week1') {
+        state.filters.dateFrom = '2026-12-12';
+        state.filters.dateTo = '2026-12-18';
+        state.homeCalYear = 2026;
+        state.homeCalMonth = 11;
+      } else if (p === 'week2') {
+        state.filters.dateFrom = '2026-12-19';
+        state.filters.dateTo = '2026-12-23';
+        state.homeCalYear = 2026;
+        state.homeCalMonth = 11;
+      } else if (p === 'xmas') {
+        state.filters.dateFrom = '2026-12-24';
+        state.filters.dateTo = '2026-12-25';
+        state.homeCalYear = 2026;
+        state.homeCalMonth = 11;
+      }
+      state.homeRangeStep = 'start';
+      applyDateRangeAndRender();
+    });
+  });
+
+  pop.querySelector('#rcalResetBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.filters.dateFrom = '';
+    state.filters.dateTo = '';
+    state.homeRangeStep = 'start';
+    applyDateRangeAndRender();
+  });
+  pop.querySelector('#rcalApplyBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeAllPopovers();
   });
 }
 
@@ -740,9 +968,16 @@ function renderHeroSpotlight(allMatches) {
 }
 
 function applyClientDateAndSort(list) {
-  const filtered = state.filters.date
-    ? list.filter((m) => (m.startTime || '').startsWith(state.filters.date))
-    : [...list];
+  const { dateFrom, dateTo } = state.filters;
+  let filtered = [...list];
+  if (dateFrom && dateTo) {
+    filtered = filtered.filter((m) => {
+      const day = (m.startTime || '').slice(0, 10);
+      return day && day >= dateFrom && day <= dateTo;
+    });
+  } else if (dateFrom) {
+    filtered = filtered.filter((m) => (m.startTime || '').startsWith(dateFrom));
+  }
 
   if (state.filters.sort === 'seats') {
     filtered.sort((a, b) => {
@@ -759,10 +994,13 @@ function applyClientDateAndSort(list) {
 }
 
 function resetMatchFilters() {
-  state.filters = { matchType: '', sport: '', status: '', search: '', date: '', sort: 'soon' };
+  state.filters = { matchType: '', sport: '', status: '', search: '', dateFrom: '', dateTo: '', sort: 'soon' };
+  state.homeRangeStep = 'start';
   document.querySelectorAll('#modeSegment .mode-pill').forEach((b) => b.classList.toggle('active', b.dataset.matchType === ''));
   document.querySelectorAll('#sportChips .cat-tab').forEach((c) => c.classList.toggle('active', c.dataset.sport === ''));
-  document.querySelectorAll('#dateRail .date-pill').forEach((d) => d.classList.toggle('active', d.dataset.date === ''));
+  syncDateRailHighlights();
+  syncDateRangeButtonLabel();
+  renderHomeRangeCalendar();
   const statusEl = document.getElementById('statusFilter');
   const sortEl = document.getElementById('sortFilter');
   const searchEl = document.getElementById('searchInput');
@@ -778,7 +1016,14 @@ function renderActiveFilterBar() {
   const bar = document.getElementById('activeFilterBar');
   if (!bar) return;
   const chips = [];
-  if (state.filters.date) chips.push({ key: 'date', label: `날짜: ${state.filters.date.slice(5)}` });
+  if (state.filters.dateFrom || state.filters.dateTo) {
+    const f = state.filters.dateFrom || state.filters.dateTo;
+    const t = state.filters.dateTo || state.filters.dateFrom;
+    const rangeLabel = f === t
+      ? `날짜: ${formatShortKoreanDate(f)}`
+      : `기간: ${formatShortKoreanDate(f)} ~ ${formatShortKoreanDate(t)}`;
+    chips.push({ key: 'dateRange', label: rangeLabel });
+  }
   if (state.filters.matchType) chips.push({ key: 'matchType', label: `유형: ${state.filters.matchType === 'MERCENARY' ? '용병 모집' : '팀 대결'}` });
   if (state.filters.sport) chips.push({ key: 'sport', label: `종목: ${SPORT_LABELS[state.filters.sport] || state.filters.sport}` });
   if (state.filters.status) chips.push({ key: 'status', label: `상태: ${MATCH_STATUS_LABELS[state.filters.status] || state.filters.status}` });
@@ -804,8 +1049,14 @@ function renderActiveFilterBar() {
   bar.querySelectorAll('.filter-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       const k = btn.dataset.clearKey;
+      if (k === 'dateRange') {
+        state.filters.dateFrom = '';
+        state.filters.dateTo = '';
+        state.homeRangeStep = 'start';
+        applyDateRangeAndRender();
+        return;
+      }
       state.filters[k] = k === 'sort' ? 'soon' : '';
-      if (k === 'date') document.querySelectorAll('#dateRail .date-pill').forEach((d) => d.classList.toggle('active', d.dataset.date === ''));
       if (k === 'matchType') document.querySelectorAll('#modeSegment .mode-pill').forEach((b) => b.classList.toggle('active', b.dataset.matchType === ''));
       if (k === 'sport') document.querySelectorAll('#sportChips .cat-tab').forEach((c) => c.classList.toggle('active', c.dataset.sport === ''));
       if (k === 'status') document.getElementById('statusFilter').value = '';
@@ -856,6 +1107,7 @@ async function loadMatches() {
   try {
     const { matches } = await api(`/api/matches${query}`);
     state.matches = matches;
+    renderHomeRangeCalendar();
     renderActiveFilterBar();
     renderMatches(applyClientDateAndSort(matches));
   } catch (err) {
@@ -3812,14 +4064,21 @@ function bindEvents() {
     closeAllPopovers();
   });
 
-  document.addEventListener('click', () => closeAllPopovers());
-
-  document.getElementById('heroToggleBtn')?.addEventListener('click', (e) => {
+  const rangeBtn = document.getElementById('dateRangeBtn');
+  const rangePop = document.getElementById('dateRangePopover');
+  rangeBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    state.heroManuallyToggled = true;
-    state.heroCompact = !state.heroCompact;
-    syncHeroCompact();
+    const isHidden = rangePop.classList.contains('hidden');
+    closeAllPopovers();
+    if (isHidden) {
+      renderHomeRangeCalendar();
+      rangePop.classList.remove('hidden');
+      rangeBtn.setAttribute('aria-expanded', 'true');
+    }
   });
+  rangePop?.addEventListener('click', (e) => e.stopPropagation());
+
+  document.addEventListener('click', () => closeAllPopovers());
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
