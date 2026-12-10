@@ -249,6 +249,7 @@ export function createExternalApiClient(options = {}) {
   const nowFn = options.nowFn ?? (() => new Date());
 
   const weatherCache = new Map();
+  const forecastCache = new Map();
   const geoCache = new Map();
 
   return {
@@ -256,6 +257,7 @@ export function createExternalApiClient(options = {}) {
 
     clearCache() {
       weatherCache.clear();
+      forecastCache.clear();
       geoCache.clear();
     },
 
@@ -483,6 +485,127 @@ export function createExternalApiClient(options = {}) {
         return { ...data, cached: false };
       } catch {
         return { source: 'preset-fallback', results: localMatches };
+      }
+    },
+
+    async getRegionalForecast({ lat = 35.8468, lng = 127.1294, region = '전주 · 전북대' } = {}) {
+      const cacheKey = `${Number(lat).toFixed(3)},${Number(lng).toFixed(3)}`;
+      const nowMs = nowFn().getTime();
+      const cached = forecastCache.get(cacheKey);
+      if (cached && cached.expiresAt > nowMs) {
+        return { ...cached.data, cached: true };
+      }
+
+      const forecastUrl =
+        `https://api.open-meteo.com/v1/forecast` +
+        `?latitude=${lat}&longitude=${lng}` +
+        `&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation` +
+        `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+        `&forecast_days=16&timezone=Asia%2FSeoul`;
+
+      const airUrl =
+        `https://air-quality-api.open-meteo.com/v1/air-quality` +
+        `?latitude=${lat}&longitude=${lng}` +
+        `&current=pm2_5&timezone=Asia%2FSeoul`;
+
+      try {
+        if (typeof fetchImpl !== 'function') {
+          throw new Error('fetch is not available');
+        }
+        const [fcRes, airRes] = await Promise.allSettled([
+          fetchJsonWithTimeout(fetchImpl, forecastUrl, timeoutMs),
+          fetchJsonWithTimeout(fetchImpl, airUrl, timeoutMs),
+        ]);
+
+        if (fcRes.status !== 'fulfilled' || !fcRes.value?.daily?.time?.length) {
+          throw fcRes.reason || new Error('Invalid forecast payload');
+        }
+
+        const rawCurrent = fcRes.value.current || {};
+        const curCode = rawCurrent.weather_code != null ? Number(rawCurrent.weather_code) : 0;
+        const curWmo = describeWmoCode(curCode);
+        const curTemp = rawCurrent.temperature_2m != null ? Math.round(Number(rawCurrent.temperature_2m) * 10) / 10 : null;
+        const curApparent =
+          rawCurrent.apparent_temperature != null ? Math.round(Number(rawCurrent.apparent_temperature) * 10) / 10 : null;
+        const curWind = rawCurrent.wind_speed_10m != null ? Math.round(Number(rawCurrent.wind_speed_10m) * 10) / 10 : null;
+
+        let curPm25 = null;
+        if (airRes.status === 'fulfilled' && airRes.value?.current?.pm2_5 != null) {
+          const val = Number(airRes.value.current.pm2_5);
+          if (Number.isFinite(val)) curPm25 = Math.round(val);
+        }
+        const curDust = classifyPm25(curPm25);
+
+        const d = fcRes.value.daily;
+        const daily = {};
+        const dailyList = [];
+        for (let i = 0; i < d.time.length; i += 1) {
+          const date = d.time[i];
+          const code = d.weather_code?.[i] != null ? Number(d.weather_code[i]) : 0;
+          const wmo = describeWmoCode(code);
+          const maxC = d.temperature_2m_max?.[i] != null ? Math.round(Number(d.temperature_2m_max[i])) : null;
+          const minC = d.temperature_2m_min?.[i] != null ? Math.round(Number(d.temperature_2m_min[i])) : null;
+          const rainProb =
+            d.precipitation_probability_max?.[i] != null ? Math.round(Number(d.precipitation_probability_max[i])) : 0;
+          const entry = {
+            date,
+            weatherCode: code,
+            condition: wmo.label,
+            icon: wmo.icon,
+            rainy: wmo.rainy || rainProb >= 60,
+            minC,
+            maxC,
+            rainProb,
+          };
+          daily[date] = entry;
+          dailyList.push(entry);
+        }
+
+        const todayEntry = dailyList[0] || null;
+        const currentAdvisory = buildPlayAdvisory({
+          indoor: false,
+          tempC: curTemp,
+          rainProb: todayEntry?.rainProb ?? 0,
+          rainyCode: curWmo.rainy,
+          pm25: curPm25,
+        });
+
+        const result = {
+          source: 'open-meteo',
+          cached: false,
+          provider: 'Open-Meteo',
+          fetchedAt: new Date(nowMs).toISOString(),
+          region,
+          current: {
+            tempC: curTemp,
+            apparentTempC: curApparent,
+            windKmh: curWind,
+            weatherCode: curCode,
+            condition: curWmo.label,
+            icon: curWmo.icon,
+            rainProb: todayEntry?.rainProb ?? 0,
+            pm25: curPm25,
+            dust: curDust,
+            advisory: currentAdvisory,
+          },
+          daily,
+          dailyList,
+        };
+
+        forecastCache.set(cacheKey, { data: result, expiresAt: nowMs + cacheTtlMs });
+        return result;
+      } catch (err) {
+        return {
+          source: 'fallback',
+          cached: false,
+          provider: 'Open-Meteo (Fallback)',
+          fetchedAt: new Date(nowMs).toISOString(),
+          region,
+          current: null,
+          daily: {},
+          dailyList: [],
+          errorReason: err?.name === 'AbortError' ? 'TIMEOUT' : String(err?.message || 'NETWORK_ERROR'),
+        };
       }
     },
   };

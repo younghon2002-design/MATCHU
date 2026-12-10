@@ -123,6 +123,11 @@ export function createApp(db, options = {}) {
     res.json(result);
   });
 
+  app.get('/api/weather/forecast', async (req, res) => {
+    const result = await externalApi.getRegionalForecast();
+    res.json(result);
+  });
+
   app.get('/api/users/:id/reputation', auth.optionalAuth, (req, res) => {
     const userId = parsePositiveInt(req.params.id, '사용자 ID');
     const reputation = repo.getUserReputation(userId);
