@@ -415,26 +415,15 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         throw badInput('유효하지 않은 포지션 값입니다.');
       }
 
-      if (!Array.isArray(friendUsernames)) {
-        throw badInput('friendUsernames는 문자열 배열이어야 합니다.');
+      // 다른 사용자를 본인 동의 없이 확정시키지 못하도록 친구 아이디 직접 등록은 받지 않는다. (빈 배열만 허용)
+      if (!Array.isArray(friendUsernames) || friendUsernames.length > 0) {
+        throw badInput('친구는 초대 코드(partyCode)로 직접 합류해야 합니다.');
       }
-      const cleanFriendUsernames = friendUsernames
-        .map((u) => (typeof u === 'string' ? u.trim() : ''))
-        .filter(Boolean);
 
       const requestedPartyCode =
         typeof partyCode === 'string' && partyCode.trim() ? partyCode.trim().toUpperCase() : null;
       if (requestedPartyCode && !PARTY_CODE_REGEX.test(requestedPartyCode)) {
         throw badInput('동반 초대 코드는 P-XXXX 형식이어야 합니다.');
-      }
-      if (cleanFriendUsernames.length > 0 && requestedPartyCode) {
-        throw badInput('친구 아이디 동반 신청과 초대 코드 합류는 동시에 사용할 수 없습니다.');
-      }
-      if (1 + cleanFriendUsernames.length > MAX_PARTY_SIZE) {
-        throw badInput(`소셜 매치 밸런스를 위해 친구와 함께 신청은 본인 포함 최대 ${MAX_PARTY_SIZE}명까지 가능합니다.`);
-      }
-      if (new Set(cleanFriendUsernames).size !== cleanFriendUsernames.length) {
-        throw badInput('중복된 친구 아이디가 입력되었습니다.');
       }
 
       return withTransaction(() => {
@@ -464,23 +453,6 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           requestedPosition = isValidPositionForSport(match.sport, actor.position) ? actor.position : 'ALL';
         }
 
-        // 동반 신청 대상자(본인 + 친구들) 목록 구성 및 전원 사전 검증 (All-or-Nothing)
-        const applicantEntries = [{ user: repo.getUserById(actor.id), position: requestedPosition, isSelf: true }];
-        for (const friendUsername of cleanFriendUsernames) {
-          if (friendUsername === actor.username) {
-            throw badInput('본인 아이디는 친구 목록에 입력할 수 없습니다.');
-          }
-          const friendUser = repo.getUserByUsername(friendUsername);
-          if (!friendUser) {
-            throw notFound(`친구 아이디(@${friendUsername})`);
-          }
-          if (friendUser.role === 'ADMIN') {
-            throw forbidden('FORBIDDEN', `관리자 계정(@${friendUsername})은 용병으로 동반 신청할 수 없습니다.`);
-          }
-          const friendPos = isValidPositionForSport(match.sport, friendUser.position) ? friendUser.position : 'ALL';
-          applicantEntries.push({ user: friendUser, position: friendPos, isSelf: false });
-        }
-
         // 초대 코드(partyCode) 합류 검증
         let activePartyCode = requestedPartyCode;
         if (activePartyCode) {
@@ -488,93 +460,65 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           if (partyCount === 0) {
             throw notFound(`동반 초대 코드(${activePartyCode})`);
           }
-          if (partyCount + applicantEntries.length > MAX_PARTY_SIZE) {
+          if (partyCount + 1 > MAX_PARTY_SIZE) {
             throw conflict(
               'PARTY_FULL',
               `해당 동반 그룹(${activePartyCode})은 이미 최대 인원(${MAX_PARTY_SIZE}명)에 도달했습니다.`
             );
           }
-        } else if (applicantEntries.length > 1) {
-          activePartyCode = generatePartyCode();
         } else {
           // 1인 신청에도 나중에 친구를 초대할 수 있도록 고유 초대 코드 부여
           activePartyCode = generatePartyCode();
         }
 
-        // 전원 규칙 검사 (호스트 셀프 참가, 페널티, 중복 신청, 시간 중복)
-        for (const entry of applicantEntries) {
-          const u = entry.user;
-          if (match.hostId === u.id) {
-            throw forbidden(
-              'SELF_JOIN_FORBIDDEN',
-              entry.isSelf
-                ? '본인이 개설한 매치에는 용병으로 신청할 수 없습니다.'
-                : `매치 호스트(@${u.username})는 용병으로 동반 신청할 수 없습니다.`
-            );
-          }
-          if (u.penaltyActive) {
-            throw forbidden(
-              'PENALTY_RESTRICTED',
-              entry.isSelf
-                ? `노쇼 누적(${u.noShowCount}회)으로 신규 매치 참가가 제한된 상태입니다. 관리자에게 해제를 요청하세요.`
-                : `동반 친구 ${u.name}(@${u.username})님이 노쇼 누적(${u.noShowCount}회)으로 참가 제한 상태입니다.`
-            );
-          }
-          const existing = repo.findParticipationByMatchAndUser(matchId, u.id);
-          if (existing) {
-            throw conflict(
-              'ALREADY_JOINED',
-              entry.isSelf
-                ? '이미 신청했거나 취소 이력이 있는 매치입니다. 동일 매치 중복·재신청은 허용되지 않습니다.'
-                : `동반 친구 ${u.name}(@${u.username})님은 이미 이 매치에 신청 이력이 있습니다.`
-            );
-          }
-          const overlapping = repo.findOverlappingParticipation(u.id, match.startTime, match.endTime, matchId);
-          if (overlapping) {
-            throw conflict(
-              'TIME_CONFLICT',
-              entry.isSelf
-                ? `시간이 겹치는 다른 매치("${overlapping.title}", ${overlapping.start_time}~${overlapping.end_time})에 이미 신청되어 있습니다.`
-                : `동반 친구 ${u.name}(@${u.username})님이 같은 시간대 다른 매치("${overlapping.title}")에 이미 신청되어 있습니다.`
-            );
-          }
+        // 신청자 규칙 검사 (호스트 셀프 참가, 페널티, 중복 신청, 시간 중복)
+        const applicant = repo.getUserById(actor.id);
+        if (match.hostId === applicant.id) {
+          throw forbidden('SELF_JOIN_FORBIDDEN', '본인이 개설한 매치에는 용병으로 신청할 수 없습니다.');
         }
-
-        const remainingSeats = match.maxPlayers - match.confirmedCount;
-        const isGroupSignup = applicantEntries.length > 1;
-        if (isGroupSignup && remainingSeats < applicantEntries.length) {
+        if (applicant.penaltyActive) {
+          throw forbidden(
+            'PENALTY_RESTRICTED',
+            `노쇼 누적(${applicant.noShowCount}회)으로 신규 매치 참가가 제한된 상태입니다. 관리자에게 해제를 요청하세요.`
+          );
+        }
+        const existing = repo.findParticipationByMatchAndUser(matchId, applicant.id);
+        if (existing) {
           throw conflict(
-            'INSUFFICIENT_SEATS',
-            `남은 확정 자리가 ${Math.max(0, remainingSeats)}자리뿐이라 ${applicantEntries.length}명 동반 신청이 불가합니다. 개별 신청 또는 대기열을 이용해주세요.`
+            'ALREADY_JOINED',
+            '이미 신청했거나 취소 이력이 있는 매치입니다. 동일 매치 중복·재신청은 허용되지 않습니다.'
+          );
+        }
+        const overlapping = repo.findOverlappingParticipation(applicant.id, match.startTime, match.endTime, matchId);
+        if (overlapping) {
+          throw conflict(
+            'TIME_CONFLICT',
+            `시간이 겹치는 다른 매치("${overlapping.title}", ${overlapping.start_time}~${overlapping.end_time})에 이미 신청되어 있습니다.`
           );
         }
 
-        const isConfirmed = remainingSeats >= applicantEntries.length;
+        const isConfirmed = match.confirmedCount < match.maxPlayers;
         const nextParticipationStatus = isConfirmed ? 'CONFIRMED' : 'WAITLISTED';
-        const insertedParticipations = [];
 
-        for (const entry of applicantEntries) {
-          let participation;
-          try {
-            participation = repo.insertParticipation({
-              matchId,
-              userId: entry.user.id,
-              position: entry.position,
-              status: nextParticipationStatus,
-              partyCode: activePartyCode,
-            });
-          } catch (err) {
-            if (String(err.message).includes('UNIQUE constraint failed')) {
-              throw conflict('ALREADY_JOINED', '이미 신청한 매치입니다.');
-            }
-            throw err;
+        let participation;
+        try {
+          participation = repo.insertParticipation({
+            matchId,
+            userId: applicant.id,
+            position: requestedPosition,
+            status: nextParticipationStatus,
+            partyCode: activePartyCode,
+          });
+        } catch (err) {
+          if (String(err.message).includes('UNIQUE constraint failed')) {
+            throw conflict('ALREADY_JOINED', '이미 신청한 매치입니다.');
           }
-          insertedParticipations.push(participation);
+          throw err;
         }
 
         let updatedMatch = match;
         if (isConfirmed) {
-          const nextConfirmedCount = match.confirmedCount + insertedParticipations.length;
+          const nextConfirmedCount = match.confirmedCount + 1;
           const nextMatchStatus = nextConfirmedCount >= match.maxPlayers ? 'FULL' : 'RECRUITING';
           updatedMatch = repo.updateMatchStatusAndCount(matchId, {
             status: nextMatchStatus,
@@ -584,27 +528,20 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           updatedMatch = repo.getMatchById(matchId);
         }
 
-        for (const p of insertedParticipations) {
-          repo.insertAuditLog({
-            matchId,
-            participationId: p.id,
-            targetUserId: p.userId,
-            actorId: actor.id,
-            action: isConfirmed ? 'JOIN_CONFIRMED' : 'JOIN_WAITLISTED',
-            fromStatus: null,
-            toStatus: nextParticipationStatus,
-            reason:
-              isGroupSignup
-                ? `친구 동반 신청 (${activePartyCode} · ${insertedParticipations.length}명)`
-                : requestedPartyCode
-                  ? `친구 초대 코드(${activePartyCode}) 합류`
-                  : null,
-          });
-        }
+        repo.insertAuditLog({
+          matchId,
+          participationId: participation.id,
+          targetUserId: participation.userId,
+          actorId: actor.id,
+          action: isConfirmed ? 'JOIN_CONFIRMED' : 'JOIN_WAITLISTED',
+          fromStatus: null,
+          toStatus: nextParticipationStatus,
+          reason: requestedPartyCode ? `친구 초대 코드(${activePartyCode}) 합류` : null,
+        });
 
         return {
-          participation: insertedParticipations[0],
-          participations: insertedParticipations,
+          participation,
+          participations: [participation],
           partyCode: activePartyCode,
           match: updatedMatch,
         };

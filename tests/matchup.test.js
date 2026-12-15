@@ -1082,10 +1082,11 @@ test('T19: 종목별 맞춤 포지션 검증 (농구 PG/C 허용·GK 거절, 풋
   }
 });
 
-test('T20: 플랩 방식 친구와 같이 신청(최대 3인), 초대 코드 합류, 같은 팀 우선 배정 및 All-or-Nothing 거절', async () => {
+test('T20: 초대 코드 합류 방식 친구 그룹(최대 3인), PARTY_FULL·페널티 차단, friendUsernames 거절 및 같은 팀 우선 배정', async () => {
   const ctx = await startTestServer();
   try {
     const host1 = await ctx.login('host1');
+    const host2 = await ctx.login('host2');
     const p1 = await ctx.login('player1');
     const p2 = await ctx.login('player2');
     const p3 = await ctx.login('player3');
@@ -1106,43 +1107,45 @@ test('T20: 플랩 방식 친구와 같이 신청(최대 3인), 초대 코드 합
     });
     const matchId = mRes.data.match.id;
 
-    // 1. 친구 중 페널티 계정(player4)이 포함되면 전원 거절 (403 PENALTY_RESTRICTED, player1도 저장 안 됨!)
-    const penGroup = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+    // 1. player1 혼자 신청 -> CONFIRMED + 초대 코드(partyCode) 발급, 응답 participations는 1개짜리 배열
+    const soloJoin = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
       token: p1.accessToken,
-      body: { position: 'PIVO', friendUsernames: ['player4'] },
+      body: { position: 'PIVO' },
     });
-    assert.equal(penGroup.status, 403);
-    assert.equal(penGroup.data.error.code, 'PENALTY_RESTRICTED');
-    assert.equal((await ctx.req('GET', `/api/matches/${matchId}`)).data.match.confirmedCount, 0);
-
-    // 2. 본인 포함 4명 동반 신청 시도 -> 소셜 밸런스 보호 400 거절
-    const tooMany = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
-      token: p1.accessToken,
-      body: { position: 'PIVO', friendUsernames: ['player2', 'player3', 'host2'] },
-    });
-    assert.equal(tooMany.status, 400);
-
-    // 3. player1 + player2 친구 2인 동반 신청 -> 전원 CONFIRMED + 동일 partyCode 발급!
-    const groupJoin = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
-      token: p1.accessToken,
-      body: { position: 'PIVO', friendUsernames: ['player2'] },
-    });
-    assert.equal(groupJoin.status, 201);
-    assert.equal(groupJoin.data.participations.length, 2);
-    const partyCode = groupJoin.data.partyCode;
+    assert.equal(soloJoin.status, 201);
+    assert.equal(soloJoin.data.participations.length, 1);
+    assert.equal(soloJoin.data.participation.status, 'CONFIRMED');
+    const partyCode = soloJoin.data.partyCode;
     assert.match(partyCode, /^P-[A-Z0-9]{4}$/);
-    assert.equal(groupJoin.data.match.confirmedCount, 2);
+    assert.equal(soloJoin.data.participation.partyCode, partyCode);
 
-    // 4. player3이 초대 코드(partyCode)로 나중에 합류 (총 3인) -> 성공!
-    const codeJoin = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+    // 2. player2가 초대 코드로 직접 합류 (2인)
+    const join2 = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: p2.accessToken,
+      body: { position: 'ALA', partyCode },
+    });
+    assert.equal(join2.status, 201);
+    assert.equal(join2.data.participation.partyCode, partyCode);
+
+    // 3. 페널티 계정(player4)이 같은 초대 코드로 합류 시도 -> 403 PENALTY_RESTRICTED, 인원 불변
+    //    (그룹에 자리가 남아 있을 때 시도해야 PARTY_FULL보다 페널티 검사가 먼저 드러난다)
+    const penJoin = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: p4.accessToken,
+      body: { position: 'FIXO', partyCode },
+    });
+    assert.equal(penJoin.status, 403);
+    assert.equal(penJoin.data.error.code, 'PENALTY_RESTRICTED');
+    assert.equal((await ctx.req('GET', `/api/matches/${matchId}`)).data.match.confirmedCount, 2);
+
+    // 4. player3이 초대 코드로 합류 (총 3인) -> 성공
+    const join3 = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
       token: p3.accessToken,
       body: { position: 'GK', partyCode },
     });
-    assert.equal(codeJoin.status, 201);
-    assert.equal(codeJoin.data.participation.partyCode, partyCode);
+    assert.equal(join3.status, 201);
+    assert.equal(join3.data.participation.partyCode, partyCode);
 
-    // 5. 4번째 친구(host2)가 같은 partyCode로 합류 시도 -> 409 PARTY_FULL!
-    const host2 = await ctx.login('host2');
+    // 5. 4번째 사용자(host2)가 같은 partyCode로 합류 시도 -> 409 PARTY_FULL
     const partyFull = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
       token: host2.accessToken,
       body: { position: 'ALA', partyCode },
@@ -1150,8 +1153,24 @@ test('T20: 플랩 방식 친구와 같이 신청(최대 3인), 초대 코드 합
     assert.equal(partyFull.status, 409);
     assert.equal(partyFull.data.error.code, 'PARTY_FULL');
 
-    // 6. host2는 혼자 신청(1인), 새 플레이어 2명 더 신청(총 6명) 후 호스트 팀 배정 -> 3인 친구 그룹 전원 같은 팀 배정 확인!
-    await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: host2.accessToken, body: { position: 'ALA' } });
+    // 6. friendUsernames로 다른 사용자를 직접 등록하려 하면 400 BAD_INPUT (비어 있지 않은 배열 / 배열이 아닌 값)
+    for (const friendUsernames of [['member1'], 'member1']) {
+      const friendReq = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+        token: host2.accessToken,
+        body: { position: 'ALA', friendUsernames },
+      });
+      assert.equal(friendReq.status, 400);
+      assert.equal(friendReq.data.error.code, 'BAD_INPUT');
+      assert.equal(friendReq.data.error.message, '친구는 초대 코드(partyCode)로 직접 합류해야 합니다.');
+    }
+    assert.equal((await ctx.req('GET', `/api/matches/${matchId}`)).data.match.confirmedCount, 3);
+
+    // 7. 빈 배열은 허용: host2 혼자 신청, 새 플레이어 2명 더 신청(총 6명) 후 팀 배정 -> 3인 그룹 전원 같은 팀
+    const host2Solo = await ctx.req('POST', `/api/matches/${matchId}/participations`, {
+      token: host2.accessToken,
+      body: { position: 'ALA', friendUsernames: [] },
+    });
+    assert.equal(host2Solo.status, 201);
     const u5 = await ctx.req('POST', '/api/auth/register', { body: { username: 'solo_a', name: '솔로A', password: 'Password123!', role: 'PLAYER', position: 'FIXO' } });
     const u6 = await ctx.req('POST', '/api/auth/register', { body: { username: 'solo_b', name: '솔로B', password: 'Password123!', role: 'PLAYER', position: 'GK' } });
     await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: u5.data.accessToken, body: { position: 'FIXO' } });
@@ -1171,31 +1190,46 @@ test('T20: 플랩 방식 친구와 같이 신청(최대 3인), 초대 코드 합
   }
 });
 
-test('T21: 친구 동반 신청 도중 오류 주입 시 전원 롤백(All-or-Nothing) 검증', async () => {
+test('T21: 초대 코드 합류 도중 감사 로그 오류 주입 시 참가·정원 롤백 검증', async () => {
   const ctx = await startTestServer();
   try {
     const p1 = await ctx.login('player1');
+    const p3 = await ctx.login('player3');
+
+    // 1. player1이 먼저 정상 신청해 초대 코드를 발급받는다
+    const soloJoin = await ctx.req('POST', '/api/matches/3/participations', {
+      token: p1.accessToken,
+      body: { position: 'PG' },
+    });
+    assert.equal(soloJoin.status, 201);
+    const partyCode = soloJoin.data.partyCode;
     const m3Before = await ctx.req('GET', '/api/matches/3');
 
+    // 2. 그다음 JOIN_CONFIRMED 감사 로그 기록 실패 트리거 주입
     ctx.db.exec(`
-      CREATE TRIGGER fail_on_group_join_audit
+      CREATE TRIGGER fail_on_party_join_audit
       BEFORE INSERT ON match_audit_logs
       WHEN NEW.action = 'JOIN_CONFIRMED'
       BEGIN
-        SELECT RAISE(ABORT, 'Injected failure during group join audit');
+        SELECT RAISE(ABORT, 'Injected failure during party code join audit');
       END;
     `);
 
+    // 3. player3이 초대 코드로 합류 -> 감사 로그 단계에서 실패해 500
     const failed = await ctx.req('POST', '/api/matches/3/participations', {
-      token: p1.accessToken,
-      body: { position: 'PG', friendUsernames: ['player3'] },
+      token: p3.accessToken,
+      body: { position: 'C', partyCode },
     });
     assert.equal(failed.status, 500);
 
-    // 롤백 검증: player1과 player3 둘 다 저장되지 않고 매치 #3 인원 불변!
+    // 4. 롤백 검증: player3 참가 레코드가 남지 않고 매치 #3 참가 수·확정 인원 불변
     const m3After = await ctx.req('GET', '/api/matches/3');
     assert.equal(m3After.data.match.confirmedCount, m3Before.data.match.confirmedCount);
     assert.equal(m3After.data.participations.length, m3Before.data.participations.length);
+    const p3Row = ctx.db
+      .prepare('SELECT id FROM participations WHERE match_id = 3 AND user_id = ?')
+      .get(p3.user.id);
+    assert.equal(p3Row, undefined);
   } finally {
     await ctx.close();
   }
