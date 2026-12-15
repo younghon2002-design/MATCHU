@@ -36,11 +36,14 @@ export function epochMsToKst(ms) {
 // 서비스 검사와 조회 API(timeRules)가 같은 판단을 쓰도록 한 곳에서 계산한다.
 export function getMatchTimeRules(match, nowMs) {
   const startMs = kstToEpochMs(match.startTime);
+  const started = nowMs >= startMs;
   return {
-    started: nowMs >= startMs,
+    started,
     attendanceOpen: nowMs >= startMs - ATTENDANCE_OPEN_BEFORE_MS,
     noShowOpen: nowMs >= startMs,
     lateCancelFrom: epochMsToKst(startMs - LATE_CANCEL_WINDOW_MS),
+    // 모집 기간 종료: 시작 시각이 지났는데 아직 모집 중·정원 마감인 매치 (DB 상태가 아니라 조회 시점에 계산하는 표시 상태)
+    recruitExpired: (match.status === 'RECRUITING' || match.status === 'FULL') && started,
   };
 }
 

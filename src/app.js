@@ -218,7 +218,14 @@ export function createApp(db, options = {}) {
       hostId = req.user.id;
     }
 
-    const matches = repo.listMatches({ sport, status, matchType, search, hostId });
+    // 모집 기간 종료(recruitExpired)는 상세·서비스와 같은 함수·같은 nowFn으로 조회 시점에 판단한다.
+    // 기본 목록(상태 필터 포함)에서는 신청할 수 없는 만료 매치를 빼고,
+    // 내가 개설한 매치(mine=true)는 호스트가 모집 확정·출석 처리·취소할 수 있도록 그대로 둔다.
+    const nowMs = nowFn().getTime();
+    const matches = repo
+      .listMatches({ sport, status, matchType, search, hostId })
+      .map((m) => ({ ...m, recruitExpired: getMatchTimeRules(m, nowMs).recruitExpired }))
+      .filter((m) => mine || !m.recruitExpired);
     res.json({ matches });
   });
 
@@ -341,10 +348,11 @@ export function createApp(db, options = {}) {
   app.get('/api/schedule/mine', auth.requireAuth, (req, res) => {
     const nowMs = nowFn().getTime();
     const items = repo.listUserSchedule(req.user.id).map((item) => {
-      if (item.relation !== 'PARTICIPANT') return item;
-      const participation = repo.getParticipationById(item.participationId);
       const match = repo.getMatchById(item.matchId);
-      return { ...item, cancelPolicy: getCancelPolicy(participation, match, nowMs) };
+      const withTime = { ...item, recruitExpired: getMatchTimeRules(match, nowMs).recruitExpired };
+      if (item.relation !== 'PARTICIPANT') return withTime;
+      const participation = repo.getParticipationById(item.participationId);
+      return { ...withTime, cancelPolicy: getCancelPolicy(participation, match, nowMs) };
     });
     res.json({ items });
   });

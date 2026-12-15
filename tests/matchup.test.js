@@ -2477,3 +2477,75 @@ test('T35: 시드 상대 날짜 — 기준 시각이 달라도 과거(#4·#6·#7
     await ctx.close();
   }
 });
+
+test('T36: 모집 기간 종료 — 시작 시각이 지난 모집 매치는 기본·상태 필터 목록에서 빠지고(mine=true 제외) recruitExpired로 표시, DB 상태 유지·호스트 처리 가능', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p2 = await ctx.login('player2');
+    const listMatches = async (query = '', token) =>
+      (await ctx.req('GET', `/api/matches${query}`, { token })).data.matches;
+
+    // host1 용병 매치 개설 + player2 1명 신청
+    const created = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '모집 기간 종료 테스트 매치',
+        sport: 'FUTSAL',
+        location: '전북대 대운동장',
+        startTime: '2026-12-29T19:00',
+        endTime: '2026-12-29T21:00',
+        fee: 5000,
+        maxPlayers: 10,
+      },
+    });
+    assert.equal(created.status, 201);
+    const matchId = created.data.match.id;
+    const joined = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: p2.accessToken });
+    assert.equal(joined.status, 201);
+
+    // 1. 시작 전: 기본 목록에 있고 recruitExpired false
+    const before = (await listMatches()).find((m) => m.id === matchId);
+    assert.ok(before);
+    assert.equal(before.recruitExpired, false);
+
+    // 2. 시계를 그 매치 시작 시각으로 이동
+    await ctx.setNowFromMatch(matchId, 0);
+
+    // 3. 기본 목록과 status=RECRUITING 필터 목록에서 모두 빠진다
+    const defaultList = await listMatches();
+    assert.ok(!defaultList.some((m) => m.id === matchId));
+    assert.ok(!(await listMatches('?status=RECRUITING')).some((m) => m.id === matchId));
+
+    // 4. host1의 내 매치(mine=true) 목록에는 남아 있고 recruitExpired true
+    const mineItem = (await listMatches('?mine=true', host1.accessToken)).find((m) => m.id === matchId);
+    assert.ok(mineItem);
+    assert.equal(mineItem.recruitExpired, true);
+
+    // 5. 상세 timeRules와 신청자의 일정(schedule/mine) 항목에 recruitExpired true
+    const detail = await ctx.req('GET', `/api/matches/${matchId}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.data.timeRules.recruitExpired, true);
+    const sched = await ctx.req('GET', '/api/schedule/mine', { token: p2.accessToken });
+    assert.equal(sched.data.items.find((i) => i.matchId === matchId).recruitExpired, true);
+
+    // 6. DB 상태는 그대로 RECRUITING (표시 상태일 뿐 저장하지 않는다)
+    assert.equal(ctx.db.prepare('SELECT status FROM matches WHERE id = ?').get(matchId).status, 'RECRUITING');
+
+    // 7. 같은 시각, 과거 CLOSED(#4)·COMPLETED(#7) 매치는 기본 목록에 그대로 있고 recruitExpired false
+    for (const id of [4, 7]) {
+      const item = defaultList.find((m) => m.id === id);
+      assert.ok(item, `매치 #${id}가 기본 목록에 있어야 합니다.`);
+      assert.equal(item.recruitExpired, false);
+    }
+    //    아직 시작 전인 정원 마감 매치(#1, FULL)도 그대로 있다
+    assert.ok(defaultList.some((m) => m.id === 1 && m.status === 'FULL' && m.recruitExpired === false));
+
+    // 8. 만료된 매치도 호스트의 모집 확정(close)은 200 (호스트 처리 경로 유지)
+    const closed = await ctx.req('POST', `/api/matches/${matchId}/close`, { token: host1.accessToken });
+    assert.equal(closed.status, 200);
+    assert.equal(closed.data.match.status, 'CLOSED');
+  } finally {
+    await ctx.close();
+  }
+});
