@@ -364,18 +364,19 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    // 매치 배치 (기준일 대비): 과거 #7 -3일 · #6 -2일 · #4 -1일 / 미래 #8 +2 · #10 +4 · #3 +5 · #1·#2 +8 · #5 +10 · #11 +16 · #12 +20 · #9 +25 · #13 +35일
+    // 매치 배치 (기준일 대비): 과거 #7 -3일 · #6 -2일 · #4 -1일 / 가까운 미래 #8 +2 · #10 +4 · #11 +7 · #12 +10일 (홈 날씨 예보 16일 범위)
+    // 핵심 시연 #3 +33 · #1·#2 +35 · #5 +38일, 먼 미래 #9 +50 · #13 +58일 (채점이 1~2달 늦어져도 미래로 남는다)
     // 신청·대결 신청 기록 시각은 원래 순서를 유지한다 (대기열 순서는 created_at ASC).
 
-    // 1. 용병 매치 (FULL) + 대기자 1명 (취소 → FIFO 자동 승급 시연) — 기준 +8일
+    // 1. 용병 매치 (FULL) + 대기자 1명 (취소 → FIFO 자동 승급 시연) — 기준 +35일
     const m1 = Number(insertMatch.run(
       userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
       '전북대 대운동장 5vs5 야간 풋살',
       'FUTSAL',
       '전북대 대운동장 인조잔디 A구장',
       '초중급 환영! 풋살화 필수 착용, 조끼와 공은 호스트가 준비합니다.',
-      kstAt(8, '19:00'),
-      kstAt(8, '21:00'),
+      kstAt(35, '19:00'),
+      kstAt(35, '21:00'),
       5000, 2, 2, 'FULL', recordAt(-10, '18:00')
     ).lastInsertRowid);
     insertLog.run(m1, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-10, '18:00'));
@@ -389,28 +390,28 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
     const p3 = Number(insertParticipation.run(m1, userIds.player3, 'GK', null, 'WAITLISTED', recordAt(-10, '19:10')).lastInsertRowid);
     insertLog.run(m1, p3, userIds.player3, null, userIds.player3, 'JOIN_WAITLISTED', null, 'WAITLISTED', null, recordAt(-10, '19:10'));
 
-    // 2. m1과 같은 날 시간이 겹치는 용병 매치 (TIME_CONFLICT 시연) — 기준 +8일
+    // 2. m1과 같은 날 시간이 겹치는 용병 매치 (TIME_CONFLICT 시연) — 기준 +35일
     const m2 = Number(insertMatch.run(
       userIds.host2, 'MERCENARY', 'ANY', null, null,
       '덕진공원 실내 풋살파크 6vs6 매치',
       'FUTSAL',
       '덕진 풋살파크 실내 2구장',
       '매너 게임 지향! 비가 와도 진행하는 실내 구장입니다.',
-      kstAt(8, '20:00'),
-      kstAt(8, '22:00'),
+      kstAt(35, '20:00'),
+      kstAt(35, '22:00'),
       8000, 4, 0, 'RECRUITING', recordAt(-10, '18:20')
     ).lastInsertRowid);
     insertLog.run(m2, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-10, '18:20'));
 
-    // 3. 모집 중 용병 농구 매치 — 기준 +5일
+    // 3. 모집 중 용병 농구 매치 — 기준 +33일
     const m3 = Number(insertMatch.run(
       userIds.host2, 'MERCENARY', 'BEGINNER', null, null,
       '오전 3vs3 반코트 농구 용병 모집',
       'BASKETBALL',
       '전북대 체육관 야외 농구코트',
       '가볍게 땀 빼실 분 구합니다. 초보자도 부담 없이 신청하세요.',
-      kstAt(5, '10:00'),
-      kstAt(5, '12:00'),
+      kstAt(33, '10:00'),
+      kstAt(33, '12:00'),
       3000, 6, 1, 'RECRUITING', recordAt(-10, '18:40')
     ).lastInsertRowid);
     insertLog.run(m3, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-10, '18:40'));
@@ -438,15 +439,15 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
     insertLog.run(m4, p6, userIds.player3, null, userIds.player3, 'JOIN_CONFIRMED', null, 'CONFIRMED', null, recordAt(-11, '23:30'));
     insertLog.run(m4, null, null, null, userIds.host1, 'CLOSE_MATCH', 'RECRUITING', 'CLOSED', '경기 시작 전 모집 마감 확정', recordAt(-1, '12:00'));
 
-    // 5. 팀 대결 매치 (RECRUITING) — 도전 팀 2개(덕진 유나이티드, 캠퍼스 스트라이커즈) 대기 중! — 기준 +10일
+    // 5. 팀 대결 매치 (RECRUITING) — 도전 팀 2개(덕진 유나이티드, 캠퍼스 스트라이커즈) 대기 중! — 기준 +38일
     const m5 = Number(insertMatch.run(
       userIds.host1, 'TEAM_BATTLE', 'INTERMEDIATE', t1, null,
       '[팀 대결] 전북대 불꽃 FC 5vs5 친선전 도전자 모집',
       'FUTSAL',
       '전주 혁신도시 풋살아레나 1구장',
       '매너 좋은 5vs5 팀 대결 상대 찾습니다! 구장비 반반(팀당 25,000원), 유니폼 RED 착용합니다.',
-      kstAt(10, '19:00'),
-      kstAt(10, '21:00'),
+      kstAt(38, '19:00'),
+      kstAt(38, '21:00'),
       25000, 10, 0, 'RECRUITING', recordAt(-10, '20:30')
     ).lastInsertRowid);
     insertLog.run(m5, null, null, t1, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 상대 모집 개설', recordAt(-10, '20:30'));
@@ -577,7 +578,7 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
     `).run(m7, userIds.player2, userIds.player1, recordAt(-3, '22:15'));
     insertLog.run(m7, null, userIds.player1, null, userIds.player2, 'VOTE_POM', null, 'VOTED', '오늘의 POM 투표 (+0.8°C)', recordAt(-3, '22:15'));
 
-    // 8~13. 다양한 날짜·종목·구장 시연 매치 (홈 기간 캘린더 필터 & 실시간 날씨 체험용) — 기준 +2~+35일
+    // 8~13. 다양한 날짜·종목·구장 시연 매치 (홈 기간 캘린더 필터 & 실시간 날씨 체험용) — 기준 +2~+58일
     const m8 = Number(insertMatch.run(
       userIds.host2, 'MERCENARY', 'ANY', null, null,
       '저녁 전북대 6vs6 가벼운 풋살',
@@ -600,8 +601,8 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       'SOCCER',
       '전주 월드컵경기장 보조구장',
       '넓은 인조잔디 구장에서 9vs9 친선 축구! 포지션 균형 배정 진행합니다.',
-      kstAt(25, '19:30'),
-      kstAt(25, '21:30'),
+      kstAt(50, '19:30'),
+      kstAt(50, '21:30'),
       7000, 18, 4, 'RECRUITING', recordAt(-8, '17:10')
     ).lastInsertRowid);
     insertLog.run(m9, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:10'));
@@ -630,8 +631,8 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       'BASKETBALL',
       '전북대 체육관 야외 농구코트',
       '저녁 풀코트 5vs5 픽업 게임! 가드·포워드·센터 전 포지션 환영합니다.',
-      kstAt(16, '19:00'),
-      kstAt(16, '21:00'),
+      kstAt(7, '19:00'),
+      kstAt(7, '21:00'),
       3000, 10, 3, 'RECRUITING', recordAt(-8, '17:30')
     ).lastInsertRowid);
     insertLog.run(m11, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:30'));
@@ -645,8 +646,8 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       'FUTSAL',
       '덕진 풋살파크 실내 1구장',
       '오전 실내 구장에서 깔끔하게 5vs5 친선 대결할 팀 찾습니다!',
-      kstAt(20, '10:00'),
-      kstAt(20, '12:00'),
+      kstAt(10, '10:00'),
+      kstAt(10, '12:00'),
       20000, 10, 0, 'RECRUITING', recordAt(-8, '17:40')
     ).lastInsertRowid);
     insertLog.run(m12, null, null, t2, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 상대 모집 개설', recordAt(-8, '17:40'));
@@ -657,8 +658,8 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       'FUTSAL',
       '전주 혁신도시 풋살아레나 1구장',
       '아침 상쾌하게 한 경기 뛰고 하루 시작하실 용병 구합니다!',
-      kstAt(35, '10:00'),
-      kstAt(35, '12:00'),
+      kstAt(58, '10:00'),
+      kstAt(58, '12:00'),
       6000, 10, 3, 'RECRUITING', recordAt(-8, '17:50')
     ).lastInsertRowid);
     insertLog.run(m13, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:50'));

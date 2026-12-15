@@ -264,17 +264,17 @@ test('T04: 중복 요청(연속 2회), 시간대 중복(TIME_CONFLICT), 노쇼 �
     const p1 = await ctx.login('player1');
     const p4 = await ctx.login('player4'); // 초기 데이터: noShowCount=2, penaltyActive=true
 
-    // 1. 초기 매치 #1(기준 +8일 19:00~21:00)에 이미 참가한 player1이 재신청 -> 409 ALREADY_JOINED
+    // 1. 초기 매치 #1(기준 +35일 19:00~21:00)에 이미 참가한 player1이 재신청 -> 409 ALREADY_JOINED
     const dupJoin = await ctx.req('POST', '/api/matches/1/participations', { token: p1.accessToken });
     assert.equal(dupJoin.status, 409);
     assert.equal(dupJoin.data.error.code, 'ALREADY_JOINED');
 
-    // 2. 초기 매치 #2(기준 +8일 20:00~22:00)는 매치 #1과 시간이 겹침 -> player1 신청 시 409 TIME_CONFLICT!
+    // 2. 초기 매치 #2(기준 +35일 20:00~22:00)는 매치 #1과 시간이 겹침 -> player1 신청 시 409 TIME_CONFLICT!
     const overlapJoin = await ctx.req('POST', '/api/matches/2/participations', { token: p1.accessToken });
     assert.equal(overlapJoin.status, 409);
     assert.equal(overlapJoin.data.error.code, 'TIME_CONFLICT');
 
-    // 3. 매치 #3(기준 +5일 10:00~12:00)에 player1 연속 2회 요청 -> 1회 성공(201), 2회 중복 거절(409)
+    // 3. 매치 #3(기준 +33일 10:00~12:00)에 player1 연속 2회 요청 -> 1회 성공(201), 2회 중복 거절(409)
     const first = await ctx.req('POST', '/api/matches/3/participations', { token: p1.accessToken });
     const second = await ctx.req('POST', '/api/matches/3/participations', { token: p1.accessToken });
     assert.equal(first.status, 201);
@@ -1788,7 +1788,9 @@ test('T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·
   const ctx = await startTestServer(':memory:', {
     externalApiOptions: {
       fetchImpl: mockFetch,
-      nowFn: () => new Date('2026-12-18T12:00:00Z'),
+      // 날씨 시계: 매치 #1 시작 2일 전 (예보 범위 -2~+15일 안). 시드 날짜가 바뀌어도 동작하도록 #1 시각 기준으로 정한다.
+      // 5단계 장애 Fallback 검증을 위해 매치 #3도 이 시계의 예보 범위 안에 있어야 한다.
+      nowFn: () => new Date(m1StartMs - 2 * 24 * 60 * 60 * 1000),
       cacheTtlMs: 30 * 60 * 1000,
     },
   });
@@ -2396,6 +2398,17 @@ test('T35: 시드 상대 날짜 — 기준 시각이 달라도 과거(#4·#6·#7
       for (const m of openMatches) {
         assert.ok(kstToEpochMs(m.start_time) > baseMs, `[${baseKst}] #${m.id}(${m.start_time})는 기준보다 미래여야 합니다.`);
       }
+
+      //    채점 지연 대비: 핵심 시연 매치(#1·#2·#5)는 기준 +30~+45일, 미래 매치는 모두 +60일 이내,
+      //    홈 날씨 예보(16일)·날짜 레일용으로 +1~+14일 매치 3건 이상
+      const dayOffset = (m) =>
+        Math.round((Date.parse(m.start_time.slice(0, 10)) - Date.parse(baseKst.slice(0, 10))) / (24 * 60 * 60 * 1000));
+      for (const id of [1, 2, 5]) {
+        const offset = dayOffset(byId.get(id));
+        assert.ok(offset >= 30 && offset <= 45, `[${baseKst}] #${id}는 기준 +30~+45일이어야 합니다 (현재 +${offset}일).`);
+      }
+      assert.ok(openMatches.every((m) => dayOffset(m) <= 60));
+      assert.ok(openMatches.filter((m) => dayOffset(m) >= 1 && dayOffset(m) <= 14).length >= 3);
 
       // 3. #1과 #2는 같은 날 시간이 겹치고, #6은 #5보다 이전
       const m1 = byId.get(1);
