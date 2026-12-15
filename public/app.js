@@ -125,14 +125,57 @@ function renderScoutPositionPills() {
 }
 const SKILL_LABELS = { ANY: '실력 무관', BEGINNER: '입문', INTERMEDIATE: '초중급', ADVANCED: '상급' };
 const MATCH_STATUS_LABELS = { RECRUITING: '모집 중', FULL: '정원 마감', CLOSED: '매치 확정', COMPLETED: '경기 완료', CANCELLED: '취소됨' };
-const PART_STATUS_LABELS = { CONFIRMED: '참가 확정', WAITLISTED: '대기열', CANCELLED: '본인 취소', ATTENDED: '출석 완료', NO_SHOW: '노쇼', MATCH_CANCELLED: '매치 취소됨' };
+const PART_STATUS_LABELS = { CONFIRMED: '참가 확정', WAITLISTED: '대기열', CANCELLED: '본인 취소', LATE_CANCELLED: '직전 취소', ATTENDED: '출석 완료', NO_SHOW: '노쇼', MATCH_CANCELLED: '매치 취소됨' };
 const CHALLENGE_STATUS_LABELS = { PENDING: '수락 대기', ACCEPTED: '대결 성사', REJECTED: '거절됨', WITHDRAWN: '신청 철회' };
 const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+const LATE_CANCEL_CONFIRM_MSG =
+  "경기 시작 8시간 이내 취소는 '직전 취소'로 기록되고 매너 온도가 1.0°C 내려가요. 노쇼 횟수에는 포함되지 않아요. 취소할까요?";
+
+function formatAuditStatus(status, action = '') {
+  if (!status) return '';
+  if (action === 'CANCEL_MATCH' || action.endsWith('_MATCH')) {
+    return MATCH_STATUS_LABELS[status] || PART_STATUS_LABELS[status] || CHALLENGE_STATUS_LABELS[status] || status;
+  }
+  return PART_STATUS_LABELS[status] || MATCH_STATUS_LABELS[status] || CHALLENGE_STATUS_LABELS[status] || status;
+}
+
+function formatCancelSuccessToast(res) {
+  const base =
+    res?.cancelType === 'LATE'
+      ? '직전 취소로 처리됐어요 (매너 온도 -1.0°C)'
+      : '참가 신청이 취소되었습니다.';
+  return res?.promoted
+    ? `${base} — 대기자 ${res.promoted.userName}님이 자동 승급되었습니다.`
+    : base;
+}
+
+function formatMonthDayTime(value) {
+  if (!value) return '';
+  const formatted = formatDateTime(value);
+  return `${formatted.slice(5, 7)}/${formatted.slice(8, 10)} ${formatted.slice(11, 16)}`;
+}
+
+function toLocalDateTimeInputValue(date = new Date()) {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+}
+
+function syncCreateMatchMinDateTime() {
+  const form = document.getElementById('createMatchForm');
+  if (!form) return;
+  const minVal = toLocalDateTimeInputValue(new Date());
+  if (form.startTime) form.startTime.min = minVal;
+  if (form.endTime) form.endTime.min = minVal;
+}
 
 const ACTION_LABELS = {
   CREATE_MATCH: '매치 개설', UPDATE_MATCH: '매치 수정', CLOSE_MATCH: '모집 확정', COMPLETE_MATCH: '경기 완료',
   CANCEL_MATCH: '매치 취소(비활성화)', JOIN_CONFIRMED: '용병 참가 확정', JOIN_WAITLISTED: '대기열 등록',
-  CANCEL_PARTICIPATION: '참가/대기 취소', AUTO_PROMOTE: '대기열 1순위 자동 승급', MARK_ATTENDED: '출석 체크',
+  CANCEL_PARTICIPATION: '참가/대기 취소', LATE_CANCEL_PARTICIPATION: '직전 취소 (매너 -1.0°C)', AUTO_PROMOTE: '대기열 1순위 자동 승급', MARK_ATTENDED: '출석 체크',
   MARK_NO_SHOW: '노쇼 기록', PENALTY_TRIGGERED: '개인 노쇼 페널티 발동', RESET_PENALTY: '관리자 개인 페널티 해제',
   ASSIGN_TEAMS: 'A/B 팀 균형 배정', SWAP_TEAM: '참가자 팀 변경', RECORD_SCORE: '스코어·팀 전적 반영',
   CREATE_TEAM: '팀 창단', SEND_CHALLENGE: '팀 대결 신청', WITHDRAW_CHALLENGE: '대결 신청 철회',
@@ -572,6 +615,7 @@ function renderHeaderAndNav() {
 }
 
 function populateCreateMatchOptions() {
+  syncCreateMatchMinDateTime();
   const select = document.getElementById('homeTeamSelect');
   if (!select) return;
   const sport = document.querySelector('#createMatchForm select[name="sport"]')?.value || 'FUTSAL';
@@ -2059,8 +2103,11 @@ function buildReviewsTabHtml({ match, participations, homeTeamMembers = [], away
 
 function renderMatchDetail(data) {
   destroyActiveLeafletMap();
-  const { match, venueGeo, participations, challenges, homeTeamMembers, awayTeamMembers, myParticipation, reviews = [], pomSummary, myReviewedUserIds = [], logs } = data;
+  const { match, timeRules = {}, venueGeo, participations, challenges, homeTeamMembers, awayTeamMembers, myParticipation, reviews = [], pomSummary, myReviewedUserIds = [], logs } = data;
   const isBattle = match.matchType === 'TEAM_BATTLE';
+  const matchStarted = Boolean(timeRules.started);
+  const attendanceOpen = Boolean(timeRules.attendanceOpen);
+  const noShowOpen = Boolean(timeRules.noShowOpen);
 
   document.getElementById('detailBadges').innerHTML = `
     <span class="tag ${isBattle ? 'tag-dark' : 'tag-MERCENARY'}">${isBattle ? '팀 대결' : '용병 매치'}</span>
@@ -2119,8 +2166,9 @@ function renderMatchDetail(data) {
                       .join('')}
                   </select>
                   <div class="action-row">
-                    <input name="message" class="input" style="flex:1; min-width:240px;" required minlength="5" maxlength="200" placeholder="홈 팀에게 전할 출사표 메시지를 입력하세요 (5~200자)" />
-                    <button type="submit" class="btn btn-dark">대결 신청 보내기</button>
+                    <input name="message" class="input" style="flex:1; min-width:240px;" required minlength="5" maxlength="200" placeholder="홈 팀에게 전할 출사표 메시지를 입력하세요 (5~200자)" ${matchStarted ? 'disabled' : ''} />
+                    <button type="submit" class="btn btn-dark" ${matchStarted ? 'disabled' : ''}>대결 신청 보내기</button>
+                    ${matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}
                   </div>
                 </form>`
           }
@@ -2136,15 +2184,16 @@ function renderMatchDetail(data) {
           ${
             match.status === 'CLOSED'
               ? `
-                <form id="battleCompleteForm" class="action-row" style="margin-bottom:12px;">
+                <form id="battleCompleteForm" class="action-row" style="margin-bottom:${!matchStarted ? '6px' : '12px'};">
                   <strong>${escapeHtml(match.homeTeamName)}</strong>
-                  <input name="scoreA" type="number" class="input num" style="width:72px; text-align:center;" min="0" max="50" value="3" required />
+                  <input name="scoreA" type="number" class="input num" style="width:72px; text-align:center;" min="0" max="50" value="3" required ${!matchStarted ? 'disabled' : ''} />
                   <strong>:</strong>
-                  <input name="scoreB" type="number" class="input num" style="width:72px; text-align:center;" min="0" max="50" value="2" required />
+                  <input name="scoreB" type="number" class="input num" style="width:72px; text-align:center;" min="0" max="50" value="2" required ${!matchStarted ? 'disabled' : ''} />
                   <strong>${escapeHtml(match.awayTeamName)}</strong>
-                  <button type="submit" class="btn btn-green btn-sm">스코어 확정 · 경기 완료</button>
-                  <button type="button" class="btn btn-danger btn-sm" id="awayNoShowBtn">원정 팀 무단 불참 (3:0)</button>
-                </form>`
+                  <button type="submit" class="btn btn-green btn-sm" ${!matchStarted ? 'disabled' : ''}>스코어 확정 · 경기 완료</button>
+                  <button type="button" class="btn btn-danger btn-sm" id="awayNoShowBtn" ${!matchStarted ? 'disabled' : ''}>원정 팀 무단 불참 (3:0)</button>
+                </form>
+                ${!matchStarted ? `<p class="muted lock-reason" style="margin:0 0 12px;">경기 시작 이후에 완료 처리할 수 있어요</p>` : ''}`
               : ''
           }
           ${
@@ -2185,8 +2234,9 @@ function renderMatchDetail(data) {
                       ? `<div class="action-row">
                           ${
                             canAcceptReject
-                              ? `<button class="btn btn-green btn-sm accept-ch-btn" data-ch-id="${c.id}">대결 수락 (타 신청 자동 거절)</button>
-                                 <button class="btn btn-danger btn-sm reject-ch-btn" data-ch-id="${c.id}" data-team-name="${escapeHtml(c.challengerTeamName)}">거절</button>`
+                              ? `<button class="btn btn-green btn-sm accept-ch-btn" data-ch-id="${c.id}" ${matchStarted ? 'disabled' : ''}>대결 수락 (타 신청 자동 거절)</button>
+                                 <button class="btn btn-danger btn-sm reject-ch-btn" data-ch-id="${c.id}" data-team-name="${escapeHtml(c.challengerTeamName)}">거절</button>
+                                 ${matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}`
                               : ''
                           }
                           ${canWithdraw ? `<button class="btn btn-outline btn-sm withdraw-ch-btn" data-ch-id="${c.id}">신청 철회</button>` : ''}
@@ -2213,9 +2263,42 @@ function renderMatchDetail(data) {
           <button class="btn btn-dark btn-sm" id="detailLoginBtn">로그인하기</button>
         </div>`;
     } else if (state.user.role !== 'ADMIN' && state.user.id !== match.hostId) {
-      const canCancelMine = myParticipation && ['CONFIRMED', 'WAITLISTED'].includes(myParticipation.status) && isOpenForJoin;
+      const cancelPolicy = myParticipation?.cancelPolicy || 'NOT_ALLOWED';
+      const canCancelMine = Boolean(myParticipation && cancelPolicy !== 'NOT_ALLOWED');
+      const isActiveParticipation = Boolean(myParticipation && ['CONFIRMED', 'WAITLISTED'].includes(myParticipation.status));
       const presetParty = state.pendingInvitePartyCode || '';
       const defaultJoinMode = presetParty ? 'code' : 'solo';
+
+      let cancelControlHtml = '';
+      if (canCancelMine) {
+        if (cancelPolicy === 'LATE') {
+          cancelControlHtml = `<button class="btn btn-warn btn-sm" id="cancelMyPartBtn" data-part-id="${myParticipation.id}" data-cancel-policy="LATE">직전 취소</button>`;
+        } else {
+          const freeCancelNotice =
+            myParticipation.status === 'CONFIRMED'
+              ? myParticipation.latePromoted
+                ? `<span class="muted cancel-policy-note">대기열 자동 승급으로 불이익 없이 취소할 수 있어요</span>`
+                : timeRules.lateCancelFrom
+                  ? `<span class="muted cancel-policy-note">${formatMonthDayTime(timeRules.lateCancelFrom)}까지 불이익 없이 취소할 수 있어요</span>`
+                  : ''
+              : '';
+          cancelControlHtml = `<button class="btn btn-danger btn-sm" id="cancelMyPartBtn" data-part-id="${myParticipation.id}" data-cancel-policy="NORMAL">참가 취소</button>${freeCancelNotice}`;
+        }
+      } else if (isActiveParticipation) {
+        const blockedReason = matchStarted
+          ? '경기가 시작되어 취소할 수 없어요. 불참하면 호스트가 노쇼로 기록해요.'
+          : match.status === 'CLOSED'
+            ? '모집 확정 이후에는 자진 취소할 수 없습니다.'
+            : '';
+        if (blockedReason) cancelControlHtml = `<span class="muted cancel-policy-note">${blockedReason}</span>`;
+      }
+
+      const joinDisabled = !isOpenForJoin || matchStarted;
+      const joinBlockedReason = matchStarted
+        ? '이미 시작된 경기예요'
+        : !isOpenForJoin
+          ? `${MATCH_STATUS_LABELS[match.status] || match.status} 상태라 신청할 수 없어요`
+          : '';
 
       playerSectionHtml = `
         <div class="detail-panel">
@@ -2224,14 +2307,14 @@ function renderMatchDetail(data) {
           ${
             myParticipation
               ? `<div class="action-row">
-                  <span class="tag tag-${myParticipation.status}">${PART_STATUS_LABELS[myParticipation.status]}</span>
+                  <span class="tag tag-${myParticipation.status}">${PART_STATUS_LABELS[myParticipation.status] || myParticipation.status}</span>
                   ${myParticipation.team ? `<span class="tag tag-team-${myParticipation.team}">${myParticipation.team === 'A' ? 'RED 팀' : 'BLUE 팀'}</span>` : ''}
                   ${myParticipation.partyCode ? `<span class="tag tag-party">동반 ${escapeHtml(myParticipation.partyCode)}</span>` : ''}
                   <span class="muted">포지션 ${escapeHtml(POSITION_FULL_LABELS[myParticipation.position] || myParticipation.position)}</span>
-                  ${canCancelMine ? `<button class="btn btn-danger btn-sm" id="cancelMyPartBtn" data-part-id="${myParticipation.id}">참가 취소</button>` : `<span class="muted">${match.status === 'CLOSED' ? '모집 확정 이후에는 자진 취소할 수 없습니다.' : ''}</span>`}
+                  ${cancelControlHtml}
                 </div>
                 ${
-                  myParticipation.partyCode && ['CONFIRMED', 'WAITLISTED'].includes(myParticipation.status) && isOpenForJoin
+                  myParticipation.partyCode && isActiveParticipation && isOpenForJoin && !matchStarted
                     ? `<div class="invite-banner">
                         <div style="font-size:0.83rem;">
                           <strong>친구 초대 코드: <span class="num">${escapeHtml(myParticipation.partyCode)}</span></strong>
@@ -2248,17 +2331,18 @@ function renderMatchDetail(data) {
 
                 <div class="stack" style="gap:10px;">
                   <div class="action-row">
-                    <select id="joinPositionSelect" class="input" style="max-width:210px;">
+                    <select id="joinPositionSelect" class="input" style="max-width:210px;" ${joinDisabled ? 'disabled' : ''}>
                       ${(SPORT_POSITION_OPTIONS[match.sport] || SPORT_POSITION_OPTIONS.FUTSAL)
                         .map((o) => `<option value="${o.value}" ${o.value === state.user.position ? 'selected' : ''}>${o.label}</option>`)
                         .join('')}
                     </select>
-                    <button class="btn btn-dark" id="joinMatchBtn" ${!isOpenForJoin ? 'disabled' : ''}>${match.confirmedCount >= match.maxPlayers ? '대기열 신청' : '참가 신청하기'}</button>
+                    <button class="btn btn-dark" id="joinMatchBtn" ${joinDisabled ? 'disabled' : ''}>${match.confirmedCount >= match.maxPlayers ? '대기열 신청' : '참가 신청하기'}</button>
+                    ${joinBlockedReason ? `<span class="muted lock-reason">${joinBlockedReason}</span>` : ''}
                     ${state.user.penaltyActive ? `<span class="tag tag-rose">페널티 제한 상태 (서버 403 차단)</span>` : ''}
                   </div>
 
                   <div id="joinCodeBox" class="${defaultJoinMode === 'code' ? '' : 'hidden'}">
-                    <input id="joinPartyCodeInput" class="input num" style="max-width:260px;" value="${escapeHtml(presetParty)}" placeholder="친구에게 받은 초대 코드 (예: P-A3F9)" />
+                    <input id="joinPartyCodeInput" class="input num" style="max-width:260px;" value="${escapeHtml(presetParty)}" placeholder="친구에게 받은 초대 코드 (예: P-A3F9)" ${joinDisabled ? 'disabled' : ''} />
                     <div class="muted" style="font-size:0.78rem;margin-top:4px;">먼저 신청한 친구의 초대 코드를 입력하면 같은 동반 그룹(최대 3인)으로 합류합니다.</div>
                   </div>
                 </div>`
@@ -2278,14 +2362,15 @@ function renderMatchDetail(data) {
           </div>
           ${
             match.status === 'CLOSED'
-              ? `<form id="completeMercForm" class="action-row" style="margin-bottom:12px;">
+              ? `<form id="completeMercForm" class="action-row" style="margin-bottom:${!matchStarted ? '6px' : '12px'};">
                   <span class="muted">최종 스코어(선택) RED</span>
-                  <input name="scoreA" type="number" class="input num" style="width:68px; text-align:center;" min="0" max="50" placeholder="-" />
+                  <input name="scoreA" type="number" class="input num" style="width:68px; text-align:center;" min="0" max="50" placeholder="-" ${!matchStarted ? 'disabled' : ''} />
                   <span>:</span>
-                  <input name="scoreB" type="number" class="input num" style="width:68px; text-align:center;" min="0" max="50" placeholder="-" />
+                  <input name="scoreB" type="number" class="input num" style="width:68px; text-align:center;" min="0" max="50" placeholder="-" ${!matchStarted ? 'disabled' : ''} />
                   <span class="muted">BLUE</span>
-                  <button type="submit" class="btn btn-green btn-sm">경기 완료 (COMPLETED)</button>
-                </form>`
+                  <button type="submit" class="btn btn-green btn-sm" ${!matchStarted ? 'disabled' : ''}>경기 완료 (COMPLETED)</button>
+                </form>
+                ${!matchStarted ? `<p class="muted lock-reason" style="margin:0 0 12px;">경기 시작 이후에 완료 처리할 수 있어요</p>` : ''}`
               : ''
           }
           ${
@@ -2329,8 +2414,8 @@ function renderMatchDetail(data) {
                 : '';
               const attendanceBtns =
                 isHostOrAdmin && match.status === 'CLOSED' && p.status === 'CONFIRMED'
-                  ? `<button class="btn btn-green btn-sm att-btn" data-part-id="${p.id}" data-status="ATTENDED">출석</button>
-                     <button class="btn btn-danger btn-sm att-btn" data-part-id="${p.id}" data-status="NO_SHOW">노쇼</button>`
+                  ? `<button class="btn btn-green btn-sm att-btn" data-part-id="${p.id}" data-status="ATTENDED" ${!attendanceOpen ? 'disabled title="출석 체크는 경기 시작 5분 전부터 할 수 있어요"' : ''}>출석</button>
+                     <button class="btn btn-danger btn-sm att-btn" data-part-id="${p.id}" data-status="NO_SHOW" ${!noShowOpen ? 'disabled title="노쇼 기록은 경기 시작 이후에 할 수 있어요"' : ''}>노쇼</button>`
                   : '';
               const swapBtn = canSwap ? `<button class="btn btn-outline btn-sm swap-btn" data-part-id="${p.id}" data-next-team="${nextTeam}">→ ${nextTeam === 'A' ? 'RED' : 'BLUE'}</button>` : '';
               return `
@@ -2345,10 +2430,15 @@ function renderMatchDetail(data) {
             })
             .join('');
 
+    const attendanceRuleNoticeHtml =
+      isHostOrAdmin && !['COMPLETED', 'CANCELLED'].includes(match.status)
+        ? `<p class="lock-notice" style="margin:0 0 10px;">출석 체크는 경기 시작 5분 전부터, 노쇼 기록은 경기 시작 이후에 할 수 있어요.</p>`
+        : '';
+
     interactiveSections = {
       overviewAction: playerSectionHtml,
       rosterTitle: `참가자 명단 (${participations.length}명)`,
-      rosterBody: `<div class="detail-panel"><h4>참가자 · 팀 배정 명단 (${participations.length}명)</h4><div class="table-wrap detail-table-wrap"><table><thead><tr><th>플레이어</th><th>포지션</th><th>팀</th><th>상태</th><th>누적 노쇼</th><th>관리</th></tr></thead><tbody>${participantsRows}</tbody></table></div></div>`,
+      rosterBody: `<div class="detail-panel"><h4>참가자 · 팀 배정 명단 (${participations.length}명)</h4>${attendanceRuleNoticeHtml}<div class="table-wrap detail-table-wrap"><table><thead><tr><th>플레이어</th><th>포지션</th><th>팀</th><th>상태</th><th>누적 노쇼</th><th>관리</th></tr></thead><tbody>${participantsRows}</tbody></table></div></div>`,
       manageBody: hostSectionHtml,
     };
   }
@@ -2368,7 +2458,7 @@ function renderMatchDetail(data) {
                   수행: ${escapeHtml(l.actorName)} (${l.actorRole})
                   ${l.targetUserName ? ` · 대상 ${escapeHtml(l.targetUserName)}` : ''}
                   ${l.targetTeamName ? ` · 팀 ${escapeHtml(l.targetTeamName)}` : ''}
-                  ${l.fromStatus || l.toStatus ? ` · ${l.fromStatus || '없음'} → ${l.toStatus || '-'}` : ''}
+                  ${l.fromStatus || l.toStatus ? ` · ${l.fromStatus ? formatAuditStatus(l.fromStatus, l.action) : '없음'} → ${l.toStatus ? formatAuditStatus(l.toStatus, l.action) : '-'}` : ''}
                   ${l.causeLogId ? ` · 원인 #${l.causeLogId}` : ''}
                 </div>
                 ${l.reason ? `<div style="margin-top:3px;">${escapeHtml(l.reason)}</div>` : ''}
@@ -2583,12 +2673,14 @@ function bindDetailEvents(match, geo) {
   });
 
   document.getElementById('cancelMyPartBtn')?.addEventListener('click', async (e) => {
-    const partId = Number(e.currentTarget.dataset.partId);
+    const btn = e.currentTarget;
+    const partId = Number(btn.dataset.partId);
+    if (btn.dataset.cancelPolicy === 'LATE' && !window.confirm(LATE_CANCEL_CONFIRM_MSG)) return;
     const errBox = document.getElementById('detailActionError');
     errBox.classList.add('hidden');
     try {
       const res = await api(`/api/participations/${partId}/cancel`, { method: 'POST' });
-      showToast(res.promoted ? `취소 완료 — 대기자 ${res.promoted.userName}님이 자동 승급되었습니다.` : '참가 신청이 취소되었습니다.');
+      showToast(formatCancelSuccessToast(res));
       await syncCurrentUser();
       await loadAllOverview();
       await openMatchDetail(match.id);
@@ -3717,15 +3809,19 @@ function setMineSubTab(tabName) {
 function classifyScheduleItem(item) {
   const cancelled =
     item.matchStatus === 'CANCELLED' ||
-    ['CANCELLED', 'MATCH_CANCELLED', 'NO_SHOW'].includes(item.participationStatus);
+    ['CANCELLED', 'LATE_CANCELLED', 'MATCH_CANCELLED', 'NO_SHOW'].includes(item.participationStatus);
   if (cancelled) {
     const label =
       item.participationStatus === 'NO_SHOW'
         ? '노쇼'
-        : item.participationStatus === 'CANCELLED'
-          ? '본인 취소'
-          : '매치 취소됨';
-    return { tone: 'muted', badgeText: label, badgeClass: 'tag-CANCELLED', isUpcoming: false, isCompleted: false };
+        : item.participationStatus === 'LATE_CANCELLED'
+          ? '직전 취소'
+          : item.participationStatus === 'CANCELLED'
+            ? '본인 취소'
+            : '매치 취소됨';
+    const badgeClass =
+      item.participationStatus === 'LATE_CANCELLED' ? 'tag-LATE_CANCELLED' : 'tag-CANCELLED';
+    return { tone: 'muted', badgeText: label, badgeClass, isUpcoming: false, isCompleted: false };
   }
   if (item.matchStatus === 'COMPLETED') {
     const label =
@@ -3789,10 +3885,11 @@ function formatScheduleSubtitle(item) {
 
 function renderScheduleCardHtml(item, compact = false) {
   const info = classifyScheduleItem(item);
-  const canCancel =
-    item.relation === 'PARTICIPANT' &&
-    ['CONFIRMED', 'WAITLISTED'].includes(item.participationStatus) &&
-    ['RECRUITING', 'FULL'].includes(item.matchStatus);
+  const cancelPolicy = item.cancelPolicy || 'NOT_ALLOWED';
+  const canCancel = item.relation === 'PARTICIPANT' && cancelPolicy !== 'NOT_ALLOWED';
+  const cancelBtnHtml = canCancel
+    ? `<button class="btn ${cancelPolicy === 'LATE' ? 'btn-warn' : 'btn-danger'} btn-sm mine-cancel-btn" data-part-id="${item.participationId}" data-cancel-policy="${cancelPolicy}">${cancelPolicy === 'LATE' ? '직전 취소' : '취소'}</button>`
+    : '';
   const reviewBtnLabel = item.unreviewedCount > 0 ? `★ 평가 남기기 (${item.unreviewedCount})` : '★ 평가 · POM';
   const timeStr = `${formatDateTime(item.startTime)} ~ ${(item.endTime || '').slice(11, 16)}`;
 
@@ -3809,7 +3906,7 @@ function renderScheduleCardHtml(item, compact = false) {
         <div class="action-row" style="margin-top:2px;">
           ${item.canReview ? `<button class="btn btn-green btn-sm open-review-btn" data-match-id="${item.matchId}">${reviewBtnLabel}</button>` : ''}
           <button class="btn btn-outline btn-sm open-detail-btn" data-match-id="${item.matchId}">상세 보기</button>
-          ${canCancel ? `<button class="btn btn-danger btn-sm mine-cancel-btn" data-part-id="${item.participationId}">취소</button>` : ''}
+          ${cancelBtnHtml}
         </div>
       </div>`;
   }
@@ -3827,7 +3924,7 @@ function renderScheduleCardHtml(item, compact = false) {
       <div class="action-row">
         ${item.canReview ? `<button class="btn btn-green btn-sm open-review-btn" data-match-id="${item.matchId}">${reviewBtnLabel}</button>` : ''}
         <button class="btn btn-outline btn-sm open-detail-btn" data-match-id="${item.matchId}">상세 보기</button>
-        ${canCancel ? `<button class="btn btn-danger btn-sm mine-cancel-btn" data-part-id="${item.participationId}">취소</button>` : ''}
+        ${cancelBtnHtml}
       </div>
     </div>`;
 }
@@ -3842,9 +3939,10 @@ function bindScheduleCardActions(container) {
   });
   container.querySelectorAll('.mine-cancel-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (btn.dataset.cancelPolicy === 'LATE' && !window.confirm(LATE_CANCEL_CONFIRM_MSG)) return;
       try {
         const res = await api(`/api/participations/${btn.dataset.partId}/cancel`, { method: 'POST' });
-        showToast(res.promoted ? `취소 완료 — 대기자 ${res.promoted.userName}님이 자동 승급되었습니다.` : '참가가 취소되었습니다.');
+        showToast(formatCancelSuccessToast(res));
         await syncCurrentUser();
         await loadMyParticipations();
         await loadAllOverview();
@@ -4055,7 +4153,7 @@ async function loadAdminPanel() {
     });
 
     logsWrap.innerHTML = logs
-      .map((l) => `<div class="audit-row"><div class="audit-head"><span>#${l.id} · ${ACTION_LABELS[l.action] || l.action}</span><span class="muted num">${formatDateTime(l.createdAt)}</span></div><div class="muted">${escapeHtml(l.actorName)} (${l.actorRole})${l.matchId ? ` · 매치 #${l.matchId}` : ''}${l.targetUserName ? ` · 대상 ${escapeHtml(l.targetUserName)}` : ''}${l.targetTeamName ? ` · 팀 ${escapeHtml(l.targetTeamName)}` : ''}${l.toStatus ? ` · → ${l.toStatus}` : ''}</div>${l.reason ? `<div>${escapeHtml(l.reason)}</div>` : ''}</div>`)
+      .map((l) => `<div class="audit-row"><div class="audit-head"><span>#${l.id} · ${ACTION_LABELS[l.action] || l.action}</span><span class="muted num">${formatDateTime(l.createdAt)}</span></div><div class="muted">${escapeHtml(l.actorName)} (${l.actorRole})${l.matchId ? ` · 매치 #${l.matchId}` : ''}${l.targetUserName ? ` · 대상 ${escapeHtml(l.targetUserName)}` : ''}${l.targetTeamName ? ` · 팀 ${escapeHtml(l.targetTeamName)}` : ''}${l.toStatus ? ` · → ${formatAuditStatus(l.toStatus, l.action)}` : ''}</div>${l.reason ? `<div>${escapeHtml(l.reason)}</div>` : ''}</div>`)
       .join('');
   } catch (err) {
     usersWrap.innerHTML = `<div class="alert-error">${escapeHtml(err.message)}</div>`;
@@ -4536,6 +4634,7 @@ function bindEvents() {
 
   document.querySelectorAll('#createTypePicker .type-card').forEach((btn) => btn.addEventListener('click', () => setCreateMatchMode(btn.dataset.createType)));
   document.querySelector('#createMatchForm select[name="sport"]')?.addEventListener('change', () => populateCreateMatchOptions());
+  syncCreateMatchMinDateTime();
 
   document.getElementById('createMatchForm').addEventListener('submit', async (e) => {
     e.preventDefault();

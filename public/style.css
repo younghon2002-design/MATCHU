@@ -1523,7 +1523,7 @@ body.modal-open { overflow: hidden; }
 .tag-neutral { background: var(--surface-subtle); color: var(--ink-secondary); border: 1px solid #e2e8f0; }
 .tag-dark { background: var(--ink); color: #ffffff; }
 .tag-green, .tag-RECRUITING, .tag-CONFIRMED, .tag-ATTENDED, .tag-ACCEPTED { background: var(--accent-soft); color: var(--accent-hover); border: 1px solid var(--accent-border); }
-.tag-amber, .tag-FULL, .tag-WAITLISTED, .tag-PENDING, .tag-TEAM_BATTLE { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-border); }
+.tag-amber, .tag-FULL, .tag-WAITLISTED, .tag-PENDING, .tag-TEAM_BATTLE, .tag-LATE_CANCELLED { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-border); }
 .tag-blue, .tag-CLOSED, .tag-MERCENARY { background: var(--blue-soft); color: var(--blue-ink); border: 1px solid var(--blue-border); }
 .tag-purple, .tag-COMPLETED { background: var(--purple-soft); color: var(--purple-ink); border: 1px solid var(--purple-border); }
 .tag-rose, .tag-CANCELLED, .tag-NO_SHOW, .tag-MATCH_CANCELLED, .tag-REJECTED, .tag-WITHDRAWN { background: var(--rose-soft); color: var(--rose-ink); border: 1px solid var(--rose-border); }
@@ -1638,6 +1638,27 @@ body.modal-open { overflow: hidden; }
   border-color: var(--rose-border);
 }
 .btn-danger:hover:not(:disabled) { background: #ffe4e6; }
+
+.btn-warn {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border-color: var(--amber-border);
+}
+.btn-warn:hover:not(:disabled) { background: var(--amber-border); }
+
+.lock-reason, .cancel-policy-note {
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.lock-notice {
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
 
 .btn-sm { padding: 6px 13px; font-size: 0.79rem; border-radius: 9px; }
 .btn-lg { padding: 12px 22px; font-size: 0.9rem; border-radius: 12px; }
