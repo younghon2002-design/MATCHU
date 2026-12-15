@@ -32,10 +32,11 @@ export function createApp(db, options = {}) {
   const jwtSecret = options.jwtSecret ?? config.jwtSecret;
   const jwtExpiresIn = options.jwtExpiresIn ?? config.jwtExpiresIn;
   const penaltyThreshold = options.penaltyThreshold ?? config.penaltyThreshold;
+  const nowFn = options.nowFn ?? (() => new Date());
 
   const auth = createAuth(db, { jwtSecret, jwtExpiresIn });
   const repo = createRepository(db);
-  const service = createMatchService(repo, { penaltyThreshold });
+  const service = createMatchService(repo, { penaltyThreshold, nowFn });
   const externalApi = options.externalApi ?? createExternalApiClient(options.externalApiOptions);
 
   const app = express();

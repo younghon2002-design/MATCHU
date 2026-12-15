@@ -19,6 +19,31 @@ import {
 const MAX_PARTY_SIZE = 3;
 const PARTY_CODE_REGEX = /^P-[A-Z0-9]{4,8}$/;
 
+// 경기 시각 규칙: 매치 시각은 시간대 없는 한국 시간("YYYY-MM-DDTHH:MM")으로 저장되므로
+// 서버 시간대(Docker UTC 등)에 의존하지 않도록 +09:00을 붙여 절대 시각(ms)으로 비교한다.
+export const LATE_CANCEL_WINDOW_MS = 8 * 60 * 60 * 1000;
+export const ATTENDANCE_OPEN_BEFORE_MS = 5 * 60 * 1000;
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+export function kstToEpochMs(dateTimeStr) {
+  return Date.parse(`${dateTimeStr}:00+09:00`);
+}
+
+export function epochMsToKst(ms) {
+  return new Date(ms + KST_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+// 서비스 검사와 조회 API(timeRules)가 같은 판단을 쓰도록 한 곳에서 계산한다.
+export function getMatchTimeRules(match, nowMs) {
+  const startMs = kstToEpochMs(match.startTime);
+  return {
+    started: nowMs >= startMs,
+    attendanceOpen: nowMs >= startMs - ATTENDANCE_OPEN_BEFORE_MS,
+    noShowOpen: nowMs >= startMs,
+    lateCancelFrom: epochMsToKst(startMs - LATE_CANCEL_WINDOW_MS),
+  };
+}
+
 function generatePartyCode() {
   return `P-${randomBytes(3).toString('hex').slice(0, 4).toUpperCase()}`;
 }
@@ -119,7 +144,10 @@ function ensureTeamMeetsMinRoster(team, sport, actionLabel) {
   }
 }
 
-export function createMatchService(repo, { penaltyThreshold = config.penaltyThreshold } = {}) {
+export function createMatchService(
+  repo,
+  { penaltyThreshold = config.penaltyThreshold, nowFn = () => new Date() } = {}
+) {
   const db = repo.db;
 
   function withTransaction(work) {
@@ -262,6 +290,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
     // =========================================================
     createMatch(actor, input) {
       const data = validateMatchPayload(input || {});
+      if (kstToEpochMs(data.startTime) <= nowFn().getTime()) {
+        throw badInput('경기 시작 시각은 현재 이후여야 합니다.');
+      }
 
       return withTransaction(() => {
         let homeTeamId = null;
@@ -330,6 +361,10 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
           throw conflict('INVALID_STATE', '모집 중(RECRUITING) 또는 정원 마감(FULL) 상태에서만 매치를 수정할 수 있습니다.');
         }
+        const nowMs = nowFn().getTime();
+        if (getMatchTimeRules(match, nowMs).started) {
+          throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치는 수정할 수 없습니다.');
+        }
 
         const merged = {
           matchType: match.matchType,
@@ -344,6 +379,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           maxPlayers: input?.maxPlayers ?? match.maxPlayers,
         };
         const data = validateMatchPayload(merged);
+        if ((data.startTime !== match.startTime || data.endTime !== match.endTime) && kstToEpochMs(data.startTime) <= nowMs) {
+          throw badInput('경기 시작 시각은 현재 이후여야 합니다.');
+        }
 
         const activeCount = repo.countActiveParticipants(matchId);
         if (data.sport !== match.sport) {
@@ -460,6 +498,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
 
         if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
           throw conflict('INVALID_STATE', '모집이 마감되었거나 종료·취소된 매치에는 신청할 수 없습니다.');
+        }
+        if (getMatchTimeRules(match, nowFn().getTime()).started) {
+          throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치에는 참가 신청할 수 없습니다.');
         }
 
         let requestedPosition = explicitPosition;
@@ -785,6 +826,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         if (match.status !== 'RECRUITING') {
           throw conflict('INVALID_STATE', '이미 대결이 성사되었거나 종료·취소된 매치입니다.');
         }
+        if (getMatchTimeRules(match, nowFn().getTime()).started) {
+          throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치에는 대결을 신청할 수 없습니다.');
+        }
 
         const challengerTeam = repo.getTeamById(teamId);
         if (!challengerTeam) throw notFound('도전 팀');
@@ -894,6 +938,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         }
         if (match.status !== 'RECRUITING' || challenge.status !== 'PENDING') {
           throw conflict('INVALID_STATE', '대기 중인 대결 신청만 수락할 수 있습니다.');
+        }
+        if (getMatchTimeRules(match, nowFn().getTime()).started) {
+          throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치의 대결 신청은 수락할 수 없습니다.');
         }
 
         // 수락 시점에 양 팀 최소 로스터 인원(풋살 5명·축구 9명·농구 3명·배드민턴 2명) 재검사
@@ -1038,6 +1085,13 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         if (participation.status !== 'CONFIRMED') {
           throw conflict('INVALID_STATE', '확정(CONFIRMED) 상태의 참가자만 출석·노쇼 처리할 수 있습니다.');
         }
+        const timeRules = getMatchTimeRules(match, nowFn().getTime());
+        if (attendanceStatus === 'ATTENDED' && !timeRules.attendanceOpen) {
+          throw conflict('ATTENDANCE_NOT_OPEN', '출석 체크는 경기 시작 5분 전부터 할 수 있습니다.');
+        }
+        if (attendanceStatus === 'NO_SHOW' && !timeRules.noShowOpen) {
+          throw conflict('ATTENDANCE_NOT_OPEN', '노쇼 처리는 경기 시작 시각 이후에만 할 수 있습니다.');
+        }
 
         const updatedParticipation = repo.updateParticipationStatus(participation.id, attendanceStatus);
         const markLogId = repo.insertAuditLog({
@@ -1091,6 +1145,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
 
         if (match.status !== 'CLOSED') {
           throw conflict('INVALID_STATE', '모집 확정(CLOSED) 상태의 매치만 완료 처리할 수 있습니다.');
+        }
+        if (!getMatchTimeRules(match, nowFn().getTime()).started) {
+          throw conflict('MATCH_NOT_STARTED', '경기 시작 시각 이후에만 결과를 입력하고 완료 처리할 수 있습니다.');
         }
 
         // --- TEAM_BATTLE 완료: 스코어 & 양 팀 전적(또는 원정 노쇼 페널티) 원자적 반영 ---
@@ -1411,6 +1468,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           if (match.status !== 'RECRUITING') {
             throw conflict('INVALID_STATE', '빈자리가 있는 모집 중(RECRUITING) 매치로만 초대할 수 있습니다.');
           }
+          if (getMatchTimeRules(match, nowFn().getTime()).started) {
+            throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치로는 용병 초대를 보낼 수 없습니다.');
+          }
           if (repo.findParticipationByMatchAndUser(matchId, profile.userId)) {
             throw conflict('ALREADY_JOINED', '이미 해당 매치에 신청 이력이 있는 선수입니다.');
           }
@@ -1486,6 +1546,9 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           if (!match) throw notFound('매치');
           if (match.status !== 'RECRUITING' || match.confirmedCount >= match.maxPlayers) {
             throw conflict('CAPACITY_FULL', '그사이 매치 정원이 마감되어 초대를 수락할 수 없습니다.');
+          }
+          if (getMatchTimeRules(match, nowFn().getTime()).started) {
+            throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치의 초대는 수락할 수 없습니다.');
           }
           if (repo.findParticipationByMatchAndUser(match.id, actor.id)) {
             throw conflict('ALREADY_JOINED', '이미 해당 매치에 신청 이력이 있습니다.');

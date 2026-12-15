@@ -7,10 +7,20 @@ import { fileURLToPath } from 'node:url';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { validateProductionConfig } from '../src/config.js';
+import { kstToEpochMs } from '../src/match-service.js';
+
+// 테스트 기본 시각: 시드·테스트의 모든 매치보다 이전 (한국 시간)
+const TEST_DEFAULT_NOW_KST = '2026-12-01T09:00';
 
 async function startTestServer(dbPath = ':memory:', appOptions = {}) {
   const db = openDb(dbPath, { seed: true });
-  const { app } = createApp(db, { jwtSecret: 'test-secret-key-for-matchup-unit-tests-1234', ...appOptions });
+  // 조절 가능한 가짜 시계 (appOptions.nowFn을 넘기면 그것을 우선 사용)
+  let fakeNowMs = kstToEpochMs(TEST_DEFAULT_NOW_KST);
+  const { app } = createApp(db, {
+    jwtSecret: 'test-secret-key-for-matchup-unit-tests-1234',
+    nowFn: () => new Date(fakeNowMs),
+    ...appOptions,
+  });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -41,7 +51,22 @@ async function startTestServer(dbPath = ':memory:', appOptions = {}) {
     db.close();
   }
 
-  return { db, baseUrl, req, login, close };
+  // 한국 시간 'YYYY-MM-DDTHH:MM'으로 현재 시각 지정
+  function setNow(kstDateTime) {
+    const ms = kstToEpochMs(kstDateTime);
+    assert.ok(Number.isFinite(ms), `잘못된 테스트 시각: ${kstDateTime}`);
+    fakeNowMs = ms;
+  }
+
+  // 매치 시작 시각 기준으로 현재 시각 이동 (offsetMinutes: -5 → 시작 5분 전)
+  // 시드 날짜가 바뀌어도 동작하도록 시작 시각은 API로 읽는다.
+  async function setNowFromMatch(matchId, offsetMinutes = 0) {
+    const res = await req('GET', `/api/matches/${matchId}`);
+    assert.equal(res.status, 200, `매치 #${matchId} 조회 실패: ${JSON.stringify(res.data)}`);
+    fakeNowMs = kstToEpochMs(res.data.match.startTime) + offsetMinutes * 60 * 1000;
+  }
+
+  return { db, baseUrl, req, login, close, setNow, setNowFromMatch };
 }
 
 test('T01: 회원가입, 비밀번호 해시 저장, 중복 가입 차단 및 로그인/인증 검사', async () => {
@@ -283,6 +308,9 @@ test('T05: 모집 확정(CLOSED), 출석·노쇼 기록 → 노쇼 2회 자동 �
     assert.equal(lateCancel.status, 409);
     assert.equal(lateCancel.data.error.code, 'INVALID_STATE');
 
+    // [시간 규칙] 출석·노쇼·완료는 경기 시작 이후 가능 -> 매치 #4 시작 시각으로 시계 이동
+    await ctx.setNowFromMatch(4, 0);
+
     // 2. 출석 체크 미완료 상태에서 경기 완료 시도 -> 409 UNCHECKED_PARTICIPANTS
     const prematureComplete = await ctx.req('POST', '/api/matches/4/complete', {
       token: host1.accessToken,
@@ -440,6 +468,9 @@ test('T07: 트랜잭션 실패 주입(Fault Injection) — 자동 승급 및 노
         SELECT RAISE(ABORT, 'Injected failure during PENALTY_TRIGGERED');
       END;
     `);
+
+    // [시간 규칙] 노쇼 처리는 경기 시작 이후 가능 -> 매치 #4 시작 시각으로 시계 이동
+    await ctx.setNowFromMatch(4, 0);
 
     const m4Before = await ctx.req('GET', '/api/matches/4');
     const p3PartM4 = m4Before.data.participations.find((p) => p.username === 'player3');
@@ -685,6 +716,8 @@ test('T12: 용병 매치 포지션 균형 A/B 팀 배정, 수동 팀 스왑 및 
     assert.equal(swapped.data.participation.team, 'B');
 
     // 매치 #4(CLOSED) 출석 체크 후 최종 스코어(5:3)와 함께 완료
+    // [시간 규칙] 출석·완료는 경기 시작 이후 가능 -> 매치 #4 시작 시각으로 시계 이동
+    await ctx.setNowFromMatch(4, 0);
     const m4 = await ctx.req('GET', '/api/matches/4');
     for (const p of m4.data.participations) {
       await ctx.req('POST', `/api/participations/${p.id}/attendance`, {
@@ -803,6 +836,9 @@ test('T14: 팀 대결 수락(타 신청 자동 거절) → 스코어 반영 전�
     // 2. 매치 #5 스코어 입력 완료 (홈 팀 #1 4 : 2 원정 팀 #2) -> 팀 #1 승리+1, 팀 #2 패배+1
     const t1Before = (await ctx.req('GET', '/api/teams/1')).data.team;
     const t2Before = (await ctx.req('GET', '/api/teams/2')).data.team;
+
+    // [시간 규칙] 완료 처리는 경기 시작 이후 가능 -> 매치 #5 시작 시각으로 시계 이동 (더 이른 매치 #6도 이후 완료 가능)
+    await ctx.setNowFromMatch(5, 0);
 
     const scored = await ctx.req('POST', '/api/matches/5/complete', {
       token: host1.accessToken,
@@ -1579,6 +1615,9 @@ test('T27: 팀 대결(TEAM_BATTLE) 완료 후 소속 멤버 간 선수 평가·P
     const player2 = await ctx.login('player2'); // 미소속 제3자
     const host1 = await ctx.login('host1'); // 매치 #5 홈 팀장
 
+    // [시간 규칙] 완료 처리는 경기 시작 이후 가능 -> 매치 #6 시작 시각으로 시계 이동
+    await ctx.setNowFromMatch(6, 0);
+
     // 1. 매치 #6(팀 대결, CLOSED)을 4:2 정상 스코어로 완료
     const compRes = await ctx.req('POST', '/api/matches/6/complete', {
       token: host2.accessToken,
@@ -1635,6 +1674,8 @@ test('T27: 팀 대결(TEAM_BATTLE) 완료 후 소속 멤버 간 선수 평가·P
     const m5 = await ctx.req('GET', '/api/matches/5');
     const chTeam2 = m5.data.challenges.find((c) => c.challengerTeamId === 2);
     await ctx.req('POST', `/api/challenges/${chTeam2.id}/accept`, { token: host1.accessToken });
+    // [시간 규칙] 수락은 시작 전(현재 매치 #6 시각), 완료는 시작 이후 -> 매치 #5 시작 시각으로 시계 이동
+    await ctx.setNowFromMatch(5, 0);
     const forfeitRes = await ctx.req('POST', '/api/matches/5/complete', {
       token: host1.accessToken,
       body: { awayNoShow: true },
@@ -1971,6 +2012,169 @@ test('T31: 종목(sport) 일관성 — 팀 종목과 다른 대결 개설·신�
     assert.equal(changeEmpty.status, 200);
     assert.equal(changeEmpty.data.match.sport, 'BASKETBALL');
     assert.equal(ctx.db.prepare('SELECT sport FROM matches WHERE id = ?').get(freshId).sport, 'BASKETBALL');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T32: 경기 시각 규칙 — 과거 개설 400, 시작 이후 신청·대결·수정 409, 출석 5분 전·노쇼 시작 시각부터, 시작 전 완료 409', async () => {
+  const ctx = await startTestServer(); // 기본 시각 2026-12-01T09:00 (한국 시간)
+  try {
+    const host1 = await ctx.login('host1');
+    const host2 = await ctx.login('host2'); // 팀 #2 팀장, 매치 #3·#6 호스트
+    const p1 = await ctx.login('player1'); // 팀 #3 팀장
+    const userRow = (username) =>
+      ctx.db.prepare('SELECT id, no_show_count FROM users WHERE username = ?').get(username);
+    const partStatus = (matchId, username) =>
+      ctx.db
+        .prepare('SELECT p.status FROM participations p JOIN users u ON u.id = p.user_id WHERE p.match_id = ? AND u.username = ?')
+        .get(matchId, username)?.status;
+    const baseMatch = {
+      sport: 'FUTSAL',
+      location: '전북대 대운동장',
+      fee: 5000,
+      maxPlayers: 10,
+    };
+
+    // 1. 과거 시작 매치 개설 -> 400 BAD_INPUT
+    const pastCreate = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: { ...baseMatch, title: '이미 지난 시각 매치', startTime: '2026-11-30T19:00', endTime: '2026-11-30T21:00' },
+    });
+    assert.equal(pastCreate.status, 400);
+    assert.equal(pastCreate.data.error.code, 'BAD_INPUT');
+    assert.equal(pastCreate.data.error.message, '경기 시작 시각은 현재 이후여야 합니다.');
+
+    //    미래 매치는 개설되지만, 시간을 과거로 바꾸는 수정은 400 BAD_INPUT
+    const fresh = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: { ...baseMatch, title: '시간 규칙 수정 테스트', startTime: '2026-12-28T19:00', endTime: '2026-12-28T21:00' },
+    });
+    assert.equal(fresh.status, 201);
+    const freshId = fresh.data.match.id;
+    const pastEdit = await ctx.req('PATCH', `/api/matches/${freshId}`, {
+      token: host1.accessToken,
+      body: { startTime: '2026-11-30T19:00', endTime: '2026-11-30T21:00' },
+    });
+    assert.equal(pastEdit.status, 400);
+    assert.equal(pastEdit.data.error.code, 'BAD_INPUT');
+
+    //    (대결 신청 검증용) 팀 #2 홈 팀 대결 매치 개설
+    const battle = await ctx.req('POST', '/api/matches', {
+      token: host2.accessToken,
+      body: {
+        ...baseMatch,
+        matchType: 'TEAM_BATTLE',
+        homeTeamId: 2,
+        title: '시간 규칙 팀 대결',
+        startTime: '2026-12-29T19:00',
+        endTime: '2026-12-29T21:00',
+      },
+    });
+    assert.equal(battle.status, 201);
+    const battleId = battle.data.match.id;
+
+    // 2. 매치 #3 시작 이후 용병 신청 -> 409 MATCH_ALREADY_STARTED, 참가 미기록·인원 불변
+    await ctx.setNowFromMatch(3, 0);
+    const m3Count = (await ctx.req('GET', '/api/matches/3')).data.match.confirmedCount;
+    const lateJoin = await ctx.req('POST', '/api/matches/3/participations', { token: p1.accessToken });
+    assert.equal(lateJoin.status, 409);
+    assert.equal(lateJoin.data.error.code, 'MATCH_ALREADY_STARTED');
+    assert.equal(partStatus(3, 'player1'), undefined);
+    assert.equal((await ctx.req('GET', '/api/matches/3')).data.match.confirmedCount, m3Count);
+
+    //    시작 이후 스카우트 매치 초대 발송도 409 MATCH_ALREADY_STARTED
+    const lateOffer = await ctx.req('POST', '/api/profiles/3/offers', {
+      token: host2.accessToken,
+      body: { offerType: 'MATCH_INVITE', targetMatchId: 3, message: '이미 시작한 매치로 초대해봅니다.' },
+    });
+    assert.equal(lateOffer.status, 409);
+    assert.equal(lateOffer.data.error.code, 'MATCH_ALREADY_STARTED');
+
+    // 3. 출석(ATTENDED): 매치 #4 시작 6분 전 409 ATTENDANCE_NOT_OPEN -> 시작 5분 전 200
+    const m4 = await ctx.req('GET', '/api/matches/4');
+    const p1Part = m4.data.participations.find((p) => p.username === 'player1');
+    const p3Part = m4.data.participations.find((p) => p.username === 'player3');
+
+    await ctx.setNowFromMatch(4, -6);
+    const earlyAttend = await ctx.req('POST', `/api/participations/${p1Part.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'ATTENDED' },
+    });
+    assert.equal(earlyAttend.status, 409);
+    assert.equal(earlyAttend.data.error.code, 'ATTENDANCE_NOT_OPEN');
+    assert.equal(partStatus(4, 'player1'), 'CONFIRMED');
+
+    await ctx.setNowFromMatch(4, -5);
+    const okAttend = await ctx.req('POST', `/api/participations/${p1Part.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'ATTENDED' },
+    });
+    assert.equal(okAttend.status, 200);
+    assert.equal(okAttend.data.participation.status, 'ATTENDED');
+
+    // 4. 노쇼(NO_SHOW): 시작 1분 전 409 ATTENDANCE_NOT_OPEN (상태·노쇼 횟수 불변) -> 시작 시각 200
+    const p3NoShowBefore = userRow('player3').no_show_count;
+    await ctx.setNowFromMatch(4, -1);
+    const earlyNoShow = await ctx.req('POST', `/api/participations/${p3Part.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'NO_SHOW' },
+    });
+    assert.equal(earlyNoShow.status, 409);
+    assert.equal(earlyNoShow.data.error.code, 'ATTENDANCE_NOT_OPEN');
+    assert.equal(partStatus(4, 'player3'), 'CONFIRMED');
+    assert.equal(userRow('player3').no_show_count, p3NoShowBefore);
+
+    await ctx.setNowFromMatch(4, 0);
+    const okNoShow = await ctx.req('POST', `/api/participations/${p3Part.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'NO_SHOW' },
+    });
+    assert.equal(okNoShow.status, 200);
+    assert.equal(okNoShow.data.participation.status, 'NO_SHOW');
+    assert.equal(userRow('player3').no_show_count, p3NoShowBefore + 1);
+
+    // 5. 완료 처리: 매치 #6(CLOSED) 시작 1분 전 -> 409 MATCH_NOT_STARTED, 매치 상태·팀 전적 불변
+    const t2WinsBefore = (await ctx.req('GET', '/api/teams/2')).data.team.wins;
+    await ctx.setNowFromMatch(6, -1);
+    const earlyComplete = await ctx.req('POST', '/api/matches/6/complete', {
+      token: host2.accessToken,
+      body: { scoreA: 2, scoreB: 1 },
+    });
+    assert.equal(earlyComplete.status, 409);
+    assert.equal(earlyComplete.data.error.code, 'MATCH_NOT_STARTED');
+    assert.equal(ctx.db.prepare('SELECT status FROM matches WHERE id = 6').get().status, 'CLOSED');
+    assert.equal((await ctx.req('GET', '/api/teams/2')).data.team.wins, t2WinsBefore);
+
+    // 6. 매치 #5 시작 이후 대결 수락 -> 409 MATCH_ALREADY_STARTED, 신청 PENDING·매치 RECRUITING 유지
+    await ctx.setNowFromMatch(5, 0);
+    const m5 = await ctx.req('GET', '/api/matches/5');
+    const chTeam2 = m5.data.challenges.find((c) => c.challengerTeamId === 2);
+    const lateAccept = await ctx.req('POST', `/api/challenges/${chTeam2.id}/accept`, { token: host1.accessToken });
+    assert.equal(lateAccept.status, 409);
+    assert.equal(lateAccept.data.error.code, 'MATCH_ALREADY_STARTED');
+    const m5After = await ctx.req('GET', '/api/matches/5');
+    assert.equal(m5After.data.match.status, 'RECRUITING');
+    assert.equal(m5After.data.challenges.find((c) => c.id === chTeam2.id).status, 'PENDING');
+
+    // 7. 팀 대결 시작 이후 대결 신청 -> 409 MATCH_ALREADY_STARTED, 신청 미기록
+    await ctx.setNowFromMatch(battleId, 0);
+    const lateChallenge = await ctx.req('POST', `/api/matches/${battleId}/challenges`, {
+      token: p1.accessToken,
+      body: { challengerTeamId: 3, message: '이미 시작했지만 도전합니다!' },
+    });
+    assert.equal(lateChallenge.status, 409);
+    assert.equal(lateChallenge.data.error.code, 'MATCH_ALREADY_STARTED');
+    assert.equal((await ctx.req('GET', `/api/matches/${battleId}`)).data.challenges.length, 0);
+
+    // 8. 이미 시작한 매치 수정 -> 409 MATCH_ALREADY_STARTED, 제목 그대로
+    const lateEdit = await ctx.req('PATCH', `/api/matches/${freshId}`, {
+      token: host1.accessToken,
+      body: { title: '시작 후 제목 변경 시도' },
+    });
+    assert.equal(lateEdit.status, 409);
+    assert.equal(lateEdit.data.error.code, 'MATCH_ALREADY_STARTED');
+    assert.equal(ctx.db.prepare('SELECT title FROM matches WHERE id = ?').get(freshId).title, '시간 규칙 수정 테스트');
   } finally {
     await ctx.close();
   }
