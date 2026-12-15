@@ -44,6 +44,22 @@ export function getMatchTimeRules(match, nowMs) {
   };
 }
 
+// 자진 취소 정책 (상태 규칙 + 시간 규칙 + 8시간 이내 자동 승급 예외를 이 함수 한 곳에서 판단)
+//  - NORMAL: 일반 취소(CANCELLED, 불이익 없음) / LATE: 직전 취소(LATE_CANCELLED, 매너 온도 감소) / NOT_ALLOWED: 취소 불가
+export function getCancelPolicy(participation, match, nowMs) {
+  if (!participation || !match) return 'NOT_ALLOWED';
+  if (participation.status !== 'CONFIRMED' && participation.status !== 'WAITLISTED') return 'NOT_ALLOWED';
+  if (match.status !== 'RECRUITING' && match.status !== 'FULL') return 'NOT_ALLOWED';
+
+  const startMs = kstToEpochMs(match.startTime);
+  if (nowMs >= startMs) return 'NOT_ALLOWED';
+  if (participation.status === 'WAITLISTED') return 'NORMAL';
+  if (nowMs <= startMs - LATE_CANCEL_WINDOW_MS) return 'NORMAL';
+  // 8시간 이내에 대기열에서 자동 승급된 확정은 본인이 고른 확정이 아니므로 불이익 없이 취소
+  if (participation.latePromoted) return 'NORMAL';
+  return 'LATE';
+}
+
 function generatePartyCode() {
   return `P-${randomBytes(3).toString('hex').slice(0, 4).toUpperCase()}`;
 }
@@ -437,7 +453,10 @@ export function createMatchService(
           while (confirmedCount < data.maxPlayers) {
             const nextWaiter = repo.findNextWaitlisted(matchId);
             if (!nextWaiter) break;
-            const promoted = repo.updateParticipationStatus(nextWaiter.id, 'CONFIRMED');
+            let promoted = repo.updateParticipationStatus(nextWaiter.id, 'CONFIRMED');
+            if (nowMs > kstToEpochMs(match.startTime) - LATE_CANCEL_WINDOW_MS) {
+              promoted = repo.markParticipationLatePromoted(promoted.id);
+            }
             confirmedCount += 1;
             repo.insertAuditLog({
               matchId,
@@ -627,16 +646,32 @@ export function createMatchService(
           throw conflict('INVALID_STATE', '모집이 확정되었거나 종료·취소된 매치는 자진 취소할 수 없습니다.');
         }
 
+        // 위 상태 규칙을 통과했으므로 NOT_ALLOWED는 경기 시작 이후라는 뜻이다.
+        const nowMs = nowFn().getTime();
+        const cancelPolicy = getCancelPolicy(participation, match, nowMs);
+        if (cancelPolicy === 'NOT_ALLOWED') {
+          throw conflict(
+            'MATCH_ALREADY_STARTED',
+            '이미 시작된 매치는 참가를 취소할 수 없습니다. 불참 시 호스트가 노쇼로 처리합니다.'
+          );
+        }
+        const isLateCancel = cancelPolicy === 'LATE';
+
         const previousStatus = participation.status;
-        const cancelled = repo.updateParticipationStatus(participation.id, 'CANCELLED');
+        const nextStatus = isLateCancel ? 'LATE_CANCELLED' : 'CANCELLED';
+        const cancelled = repo.updateParticipationStatus(participation.id, nextStatus);
+        if (isLateCancel) {
+          repo.adjustUserMannerTemp(actor.id, TEMP_DELTAS.LATE_CANCEL);
+        }
         const cancelLogId = repo.insertAuditLog({
           matchId: match.id,
           participationId: cancelled.id,
           targetUserId: actor.id,
           actorId: actor.id,
-          action: 'CANCEL_PARTICIPATION',
+          action: isLateCancel ? 'LATE_CANCEL_PARTICIPATION' : 'CANCEL_PARTICIPATION',
           fromStatus: previousStatus,
-          toStatus: 'CANCELLED',
+          toStatus: nextStatus,
+          reason: isLateCancel ? `경기 8시간 이내 직전 취소 (매너 온도 ${TEMP_DELTAS.LATE_CANCEL.toFixed(1)}°C)` : null,
         });
 
         let promoted = null;
@@ -646,6 +681,9 @@ export function createMatchService(
           const nextWaiter = repo.findNextWaitlisted(match.id);
           if (nextWaiter) {
             promoted = repo.updateParticipationStatus(nextWaiter.id, 'CONFIRMED');
+            if (nowMs > kstToEpochMs(match.startTime) - LATE_CANCEL_WINDOW_MS) {
+              promoted = repo.markParticipationLatePromoted(promoted.id);
+            }
             repo.insertAuditLog({
               matchId: match.id,
               participationId: promoted.id,
@@ -670,7 +708,7 @@ export function createMatchService(
           updatedMatch = repo.getMatchById(match.id);
         }
 
-        return { cancelled, promoted, match: updatedMatch };
+        return { cancelled, promoted, match: updatedMatch, cancelType: isLateCancel ? 'LATE' : 'NORMAL' };
       });
     },
 

@@ -2179,3 +2179,187 @@ test('T32: 경기 시각 규칙 — 과거 개설 400, 시작 이후 신청·대
     await ctx.close();
   }
 });
+
+test('T33: 직전 취소 — 8시간 전 일반 취소, 8시간 이내 LATE_CANCELLED(매너 -1.0°C), 늦은 자동 승급자 예외, 대기자 취소, 시작 후 409', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const a = await ctx.login('player1');
+    const b = await ctx.login('player2');
+    const w1 = await ctx.login('member1');
+    const w2 = await ctx.login('member2');
+    const w3 = await ctx.login('member3');
+    const w4 = await ctx.login('member4');
+    const userRow = (username) =>
+      ctx.db.prepare('SELECT manner_temp, no_show_count FROM users WHERE username = ?').get(username);
+    const statusOf = (participationId) =>
+      ctx.db.prepare('SELECT status FROM participations WHERE id = ?').get(participationId).status;
+
+    // 정원 2명 매치: player1·player2 확정, member1~4 순서대로 대기
+    const created = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '직전 취소 규칙 테스트',
+        sport: 'FUTSAL',
+        location: '전북대 대운동장',
+        startTime: '2026-12-28T19:00',
+        endTime: '2026-12-28T21:00',
+        fee: 5000,
+        maxPlayers: 2,
+      },
+    });
+    assert.equal(created.status, 201);
+    const matchId = created.data.match.id;
+    const myView = async (user) =>
+      (await ctx.req('GET', `/api/matches/${matchId}`, { token: user.accessToken })).data;
+
+    const part = {};
+    for (const [key, user] of [['a', a], ['b', b], ['w1', w1], ['w2', w2], ['w3', w3], ['w4', w4]]) {
+      const joined = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: user.accessToken });
+      assert.equal(joined.status, 201);
+      part[key] = joined.data.participation;
+    }
+    assert.equal(part.b.status, 'CONFIRMED');
+    assert.equal(part.w1.status, 'WAITLISTED');
+
+    // 1. 시작 9시간 전 확정자(player1) 취소 -> CANCELLED, 매너 온도 그대로, cancelType NORMAL
+    await ctx.setNowFromMatch(matchId, -9 * 60);
+    const viewA = await myView(a);
+    assert.equal(viewA.timeRules.started, false);
+    assert.equal(viewA.timeRules.lateCancelFrom, '2026-12-28T11:00');
+    assert.equal(viewA.myParticipation.cancelPolicy, 'NORMAL');
+
+    const aTempBefore = userRow('player1').manner_temp;
+    const cancelA = await ctx.req('POST', `/api/participations/${part.a.id}/cancel`, { token: a.accessToken });
+    assert.equal(cancelA.status, 200);
+    assert.equal(cancelA.data.cancelType, 'NORMAL');
+    assert.equal(cancelA.data.cancelled.status, 'CANCELLED');
+    assert.equal(userRow('player1').manner_temp, aTempBefore);
+    //    8시간 전 승급자(member1)는 latePromoted false
+    assert.equal(cancelA.data.promoted.userId, w1.user.id);
+    assert.equal(cancelA.data.promoted.latePromoted, false);
+
+    // 2. 시작 7시간 전 확정자(player2) 취소 -> LATE_CANCELLED, 매너 -1.0, 노쇼 횟수 그대로, cancelType LATE
+    await ctx.setNowFromMatch(matchId, -7 * 60);
+    assert.equal((await myView(b)).myParticipation.cancelPolicy, 'LATE');
+    assert.equal((await myView(w1)).myParticipation.cancelPolicy, 'LATE'); // 8시간 전에 승급된 확정은 예외 아님
+    const schedB = await ctx.req('GET', '/api/schedule/mine', { token: b.accessToken });
+    assert.equal(schedB.data.items.find((i) => i.matchId === matchId).cancelPolicy, 'LATE');
+
+    const bBefore = userRow('player2');
+    const cancelB = await ctx.req('POST', `/api/participations/${part.b.id}/cancel`, { token: b.accessToken });
+    assert.equal(cancelB.status, 200);
+    assert.equal(cancelB.data.cancelType, 'LATE');
+    assert.equal(cancelB.data.cancelled.status, 'LATE_CANCELLED');
+    const bAfter = userRow('player2');
+    assert.equal(bAfter.manner_temp.toFixed(1), (bBefore.manner_temp - 1.0).toFixed(1));
+    assert.equal(bAfter.no_show_count, bBefore.no_show_count);
+    const bLogs = (await ctx.req('GET', `/api/matches/${matchId}`)).data.logs;
+    assert.ok(bLogs.some((l) => l.action === 'LATE_CANCEL_PARTICIPATION' && l.participationId === part.b.id));
+
+    //    빈 자리는 대기 1순위(member2)가 자동 승급, 8시간 이내 승급이므로 latePromoted true
+    assert.equal(cancelB.data.promoted.userId, w2.user.id);
+    assert.equal(cancelB.data.promoted.latePromoted, true);
+
+    // 3. 그 승급자(member2)가 시작 6시간 전 취소 -> CANCELLED (불이익 없음)
+    await ctx.setNowFromMatch(matchId, -6 * 60);
+    const w2View = await myView(w2);
+    assert.equal(w2View.myParticipation.latePromoted, true);
+    assert.equal(w2View.myParticipation.cancelPolicy, 'NORMAL');
+
+    const w2TempBefore = userRow('member2').manner_temp;
+    const cancelW2 = await ctx.req('POST', `/api/participations/${part.w2.id}/cancel`, { token: w2.accessToken });
+    assert.equal(cancelW2.status, 200);
+    assert.equal(cancelW2.data.cancelType, 'NORMAL');
+    assert.equal(cancelW2.data.cancelled.status, 'CANCELLED');
+    assert.equal(userRow('member2').manner_temp, w2TempBefore);
+    assert.equal(cancelW2.data.promoted.userId, w3.user.id);
+
+    // 4. 대기자(member4)가 시작 1시간 전 취소 -> CANCELLED
+    await ctx.setNowFromMatch(matchId, -60);
+    assert.equal((await myView(w4)).myParticipation.cancelPolicy, 'NORMAL');
+    const w4TempBefore = userRow('member4').manner_temp;
+    const cancelW4 = await ctx.req('POST', `/api/participations/${part.w4.id}/cancel`, { token: w4.accessToken });
+    assert.equal(cancelW4.status, 200);
+    assert.equal(cancelW4.data.cancelType, 'NORMAL');
+    assert.equal(cancelW4.data.cancelled.status, 'CANCELLED');
+    assert.equal(cancelW4.data.promoted, null);
+    assert.equal(userRow('member4').manner_temp, w4TempBefore);
+
+    // 5. 시작 이후 확정자(member1) 취소 -> 409 MATCH_ALREADY_STARTED, 상태 그대로
+    await ctx.setNowFromMatch(matchId, 0);
+    const startedView = await myView(w1);
+    assert.equal(startedView.timeRules.started, true);
+    assert.equal(startedView.myParticipation.cancelPolicy, 'NOT_ALLOWED');
+    const lateTry = await ctx.req('POST', `/api/participations/${part.w1.id}/cancel`, { token: w1.accessToken });
+    assert.equal(lateTry.status, 409);
+    assert.equal(lateTry.data.error.code, 'MATCH_ALREADY_STARTED');
+    assert.equal(statusOf(part.w1.id), 'CONFIRMED');
+    assert.equal(startedView.match.confirmedCount, 2); // member1·member3 확정 유지
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T34: 직전 취소 도중 AUTO_PROMOTE 감사 로그 오류 주입 시 상태·매너 온도·대기열·정원 전체 롤백 검증', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p1 = await ctx.login('player1');
+    const m1 = await ctx.login('member1');
+    const p2 = await ctx.login('player2');
+
+    // 정원 2명 매치: player1·member1 확정, player2 대기
+    const created = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '직전 취소 롤백 테스트',
+        sport: 'FUTSAL',
+        location: '전북대 대운동장',
+        startTime: '2026-12-28T19:00',
+        endTime: '2026-12-28T21:00',
+        fee: 5000,
+        maxPlayers: 2,
+      },
+    });
+    const matchId = created.data.match.id;
+    const p1Join = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: p1.accessToken });
+    await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: m1.accessToken });
+    const p2Join = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: p2.accessToken });
+    assert.equal(p1Join.data.participation.status, 'CONFIRMED');
+    assert.equal(p2Join.data.participation.status, 'WAITLISTED');
+
+    // 자동 승급 감사 로그 기록 실패 트리거 주입 후, 시작 7시간 전(직전 취소 구간)으로 시계 이동
+    ctx.db.exec(`
+      CREATE TRIGGER fail_on_late_cancel_promote
+      BEFORE INSERT ON match_audit_logs
+      WHEN NEW.action = 'AUTO_PROMOTE'
+      BEGIN
+        SELECT RAISE(ABORT, 'Injected failure during late cancel AUTO_PROMOTE');
+      END;
+    `);
+    await ctx.setNowFromMatch(matchId, -7 * 60);
+
+    const before = (await ctx.req('GET', `/api/matches/${matchId}`, { token: p1.accessToken })).data;
+    assert.equal(before.myParticipation.cancelPolicy, 'LATE');
+    const p1TempBefore = ctx.db.prepare('SELECT manner_temp FROM users WHERE username = ?').get('player1').manner_temp;
+
+    const failed = await ctx.req('POST', `/api/participations/${p1Join.data.participation.id}/cancel`, {
+      token: p1.accessToken,
+    });
+    assert.equal(failed.status, 500);
+
+    // 롤백 검증: player1 CONFIRMED·매너 온도 불변, player2 WAITLISTED·승급 표시 없음, 정원·로그 수 불변
+    const after = (await ctx.req('GET', `/api/matches/${matchId}`)).data;
+    assert.equal(after.participations.find((p) => p.username === 'player1').status, 'CONFIRMED');
+    assert.equal(ctx.db.prepare('SELECT manner_temp FROM users WHERE username = ?').get('player1').manner_temp, p1TempBefore);
+    const p2After = after.participations.find((p) => p.username === 'player2');
+    assert.equal(p2After.status, 'WAITLISTED');
+    assert.equal(p2After.latePromoted, false);
+    assert.equal(after.match.confirmedCount, before.match.confirmedCount);
+    assert.equal(after.logs.length, before.logs.length);
+    assert.ok(!after.logs.some((l) => l.action === 'LATE_CANCEL_PARTICIPATION'));
+  } finally {
+    await ctx.close();
+  }
+});

@@ -5,6 +5,7 @@ export const MAX_MANNER_TEMP = 99.9;
 export const TEMP_DELTAS = {
   ATTENDED: 0.3,
   NO_SHOW: -3.0,
+  LATE_CANCEL: -1.0,
   GOOD_REVIEW_BASE: 0.4,
   GOOD_MANNER_TAG: 0.2,
   BAD_REVIEW: -1.5,

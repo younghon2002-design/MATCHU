@@ -93,7 +93,8 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
       position TEXT NOT NULL DEFAULT 'ALL' CHECK(position IN ('ALL','PIVO','ALA','FIXO','GK','FW','MF','DF','PG','SG','SF','PF','C','FRONT','BACK','SINGLES')),
       team TEXT CHECK(team IS NULL OR team IN ('A', 'B')),
       party_code TEXT,
-      status TEXT NOT NULL CHECK(status IN ('CONFIRMED', 'WAITLISTED', 'CANCELLED', 'ATTENDED', 'NO_SHOW', 'MATCH_CANCELLED')),
+      status TEXT NOT NULL CHECK(status IN ('CONFIRMED', 'WAITLISTED', 'CANCELLED', 'LATE_CANCELLED', 'ATTENDED', 'NO_SHOW', 'MATCH_CANCELLED')),
+      late_promoted INTEGER NOT NULL DEFAULT 0 CHECK(late_promoted IN (0, 1)),
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
       UNIQUE(match_id, user_id)
@@ -176,7 +177,7 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
       actor_id INTEGER NOT NULL REFERENCES users(id),
       action TEXT NOT NULL CHECK(action IN (
         'CREATE_MATCH', 'UPDATE_MATCH', 'CLOSE_MATCH', 'COMPLETE_MATCH', 'CANCEL_MATCH',
-        'JOIN_CONFIRMED', 'JOIN_WAITLISTED', 'CANCEL_PARTICIPATION', 'AUTO_PROMOTE',
+        'JOIN_CONFIRMED', 'JOIN_WAITLISTED', 'CANCEL_PARTICIPATION', 'LATE_CANCEL_PARTICIPATION', 'AUTO_PROMOTE',
         'MARK_ATTENDED', 'MARK_NO_SHOW', 'PENALTY_TRIGGERED', 'RESET_PENALTY',
         'ASSIGN_TEAMS', 'SWAP_TEAM', 'RECORD_SCORE',
         'CREATE_TEAM', 'SEND_CHALLENGE', 'WITHDRAW_CHALLENGE',
@@ -206,6 +207,15 @@ export function openDb(dbPath = config.dbPath, { seed = true } = {}) {
     CREATE INDEX IF NOT EXISTS idx_pom_nominee ON match_pom_votes(nominee_id);
     CREATE INDEX IF NOT EXISTS idx_audit_match ON match_audit_logs(match_id, id);
   `);
+
+  // 이전 스키마 DB 보호: CHECK 제약은 ALTER로 바꿀 수 없어 자동 마이그레이션 대신 초기화를 안내한다.
+  const participationsSql =
+    db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'participations'").get()?.sql || '';
+  const participationCols = db.prepare('PRAGMA table_info(participations)').all();
+  if (!participationsSql.includes('LATE_CANCELLED') || !participationCols.some((c) => c.name === 'late_promoted')) {
+    db.close();
+    throw new Error('DB 스키마가 이전 버전입니다. npm run db:reset 으로 초기화한 뒤 다시 실행하세요.');
+  }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all();
   if (!userCols.some((c) => c.name === 'manner_temp')) {

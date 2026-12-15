@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { createAuth } from './auth.js';
 import { createRepository } from './repository.js';
-import { createMatchService } from './match-service.js';
+import { createMatchService, getCancelPolicy, getMatchTimeRules } from './match-service.js';
 import { AppError, badInput, forbidden, notFound } from './errors.js';
 import { getMinTeamMembers } from './sports.js';
 import { createExternalApiClient, resolveVenueLocation } from './external-api.js';
@@ -237,13 +237,20 @@ export function createApp(db, options = {}) {
     const myReviewedUserIds = req.user
       ? reviews.filter((r) => r.reviewerId === req.user.id).map((r) => r.revieweeId)
       : [];
-    const myParticipation = req.user
+    // 화면이 서버와 같은 판단을 쓰도록 서비스와 같은 함수·같은 nowFn으로 계산해 내려준다.
+    const nowMs = nowFn().getTime();
+    const timeRules = getMatchTimeRules(match, nowMs);
+    const myRawParticipation = req.user
       ? participations.find((p) => p.userId === req.user.id) || null
+      : null;
+    const myParticipation = myRawParticipation
+      ? { ...myRawParticipation, cancelPolicy: getCancelPolicy(myRawParticipation, match, nowMs) }
       : null;
     const venueGeo = resolveVenueLocation(match.location);
 
     res.json({
       match,
+      timeRules,
       venueGeo,
       participations,
       challenges,
@@ -332,7 +339,14 @@ export function createApp(db, options = {}) {
   });
 
   app.get('/api/schedule/mine', auth.requireAuth, (req, res) => {
-    res.json({ items: repo.listUserSchedule(req.user.id) });
+    const nowMs = nowFn().getTime();
+    const items = repo.listUserSchedule(req.user.id).map((item) => {
+      if (item.relation !== 'PARTICIPANT') return item;
+      const participation = repo.getParticipationById(item.participationId);
+      const match = repo.getMatchById(item.matchId);
+      return { ...item, cancelPolicy: getCancelPolicy(participation, match, nowMs) };
+    });
+    res.json({ items });
   });
 
   app.post('/api/participations/:id/cancel', auth.requireAuth, (req, res) => {

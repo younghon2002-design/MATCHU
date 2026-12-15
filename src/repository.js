@@ -147,6 +147,7 @@ function mapParticipation(row) {
     team: row.team ?? null,
     partyCode: row.party_code ?? null,
     status: row.status,
+    latePromoted: row.late_promoted !== undefined ? Boolean(row.late_promoted) : undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -722,6 +723,16 @@ export function createRepository(db) {
         SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
         WHERE id = ?
       `).run(status, participationId);
+      return this.getParticipationById(participationId);
+    },
+
+    // 경기 시작 8시간 이내에 대기열에서 자동 승급된 참가자 표시 (직전 취소 불이익 예외 판단용)
+    markParticipationLatePromoted(participationId) {
+      db.prepare(`
+        UPDATE participations
+        SET late_promoted = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE id = ?
+      `).run(participationId);
       return this.getParticipationById(participationId);
     },
 
