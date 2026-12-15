@@ -7,13 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { validateProductionConfig } from '../src/config.js';
-import { kstToEpochMs } from '../src/match-service.js';
+import { epochMsToKst, kstToEpochMs } from '../src/match-service.js';
 
 // 테스트 기본 시각: 시드·테스트의 모든 매치보다 이전 (한국 시간)
 const TEST_DEFAULT_NOW_KST = '2026-12-01T09:00';
+// 시드 기준 시각 고정: 실제 날짜와 관계없이 시드 매치 날짜가 항상 같다 (한국 시간)
+const TEST_SEED_BASE_KST = '2026-12-16T12:00';
 
 async function startTestServer(dbPath = ':memory:', appOptions = {}) {
-  const db = openDb(dbPath, { seed: true });
+  const db = openDb(dbPath, { seed: true, seedBaseTime: new Date(kstToEpochMs(TEST_SEED_BASE_KST)) });
   // 조절 가능한 가짜 시계 (appOptions.nowFn을 넘기면 그것을 우선 사용)
   let fakeNowMs = kstToEpochMs(TEST_DEFAULT_NOW_KST);
   const { app } = createApp(db, {
@@ -262,17 +264,17 @@ test('T04: 중복 요청(연속 2회), 시간대 중복(TIME_CONFLICT), 노쇼 �
     const p1 = await ctx.login('player1');
     const p4 = await ctx.login('player4'); // 초기 데이터: noShowCount=2, penaltyActive=true
 
-    // 1. 초기 매치 #1(12-20 19:00~21:00)에 이미 참가한 player1이 재신청 -> 409 ALREADY_JOINED
+    // 1. 초기 매치 #1(기준 +8일 19:00~21:00)에 이미 참가한 player1이 재신청 -> 409 ALREADY_JOINED
     const dupJoin = await ctx.req('POST', '/api/matches/1/participations', { token: p1.accessToken });
     assert.equal(dupJoin.status, 409);
     assert.equal(dupJoin.data.error.code, 'ALREADY_JOINED');
 
-    // 2. 초기 매치 #2(12-20 20:00~22:00)는 매치 #1과 시간이 겹침 -> player1 신청 시 409 TIME_CONFLICT!
+    // 2. 초기 매치 #2(기준 +8일 20:00~22:00)는 매치 #1과 시간이 겹침 -> player1 신청 시 409 TIME_CONFLICT!
     const overlapJoin = await ctx.req('POST', '/api/matches/2/participations', { token: p1.accessToken });
     assert.equal(overlapJoin.status, 409);
     assert.equal(overlapJoin.data.error.code, 'TIME_CONFLICT');
 
-    // 3. 매치 #3(12-21 10:00~12:00)에 player1 연속 2회 요청 -> 1회 성공(201), 2회 중복 거절(409)
+    // 3. 매치 #3(기준 +5일 10:00~12:00)에 player1 연속 2회 요청 -> 1회 성공(201), 2회 중복 거절(409)
     const first = await ctx.req('POST', '/api/matches/3/participations', { token: p1.accessToken });
     const second = await ctx.req('POST', '/api/matches/3/participations', { token: p1.accessToken });
     assert.equal(first.status, 201);
@@ -775,7 +777,9 @@ test('T13: 팀 대결 신청 권한·셀프 대결 금지·페널티 팀 차단�
     assert.equal(wrongType.status, 409);
     assert.equal(wrongType.data.error.code, 'INVALID_MATCH_TYPE');
 
-    // 5. 매치 #6(2026-12-22 20:00~22:00, 팀 #2 vs 팀 #3 확정)과 겹치는 시간에 팀 #1이 새 대결 매치 개설 후 팀 #3이 신청 -> 409 TEAM_TIME_CONFLICT!
+    // 5. 매치 #6(팀 #2 vs 팀 #3 확정)과 겹치는 시간(#6 시작 30분 후)에 팀 #1이 새 대결 매치 개설 후 팀 #3이 신청 -> 409 TEAM_TIME_CONFLICT!
+    //    시드 날짜가 바뀌어도 동작하도록 #6 시작 시각은 API로 읽는다.
+    const m6StartMs = kstToEpochMs((await ctx.req('GET', '/api/matches/6')).data.match.startTime);
     const overlapBattle = await ctx.req('POST', '/api/matches', {
       token: host1.accessToken,
       body: {
@@ -784,8 +788,8 @@ test('T13: 팀 대결 신청 권한·셀프 대결 금지·페널티 팀 차단�
         title: '겹치는 시간 팀 대결',
         sport: 'FUTSAL',
         location: '전북대 구장',
-        startTime: '2026-12-22T20:30',
-        endTime: '2026-12-22T22:30',
+        startTime: epochMsToKst(m6StartMs + 30 * 60 * 1000),
+        endTime: epochMsToKst(m6StartMs + 150 * 60 * 1000),
         fee: 20000,
         maxPlayers: 10,
       },
@@ -1740,6 +1744,9 @@ test('T28: 인앱 알림 센터(/api/notifications), 팀 로스터 상세(/api/t
 test('T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·TTL 캐시·장애 격리(Fallback) 및 구장 검색 검증', async () => {
   let fetchCallCount = 0;
   let shouldFailFetch = false;
+  // 목 데이터의 시간대는 API로 읽은 매치 #1 시작 시각 기준으로 만든다 (시드 날짜가 바뀌어도 동작)
+  let m1StartMs = null;
+  const m1HourAt = (offsetHours) => epochMsToKst(m1StartMs + offsetHours * 60 * 60 * 1000);
 
   const mockFetch = async (url) => {
     fetchCallCount += 1;
@@ -1752,7 +1759,7 @@ test('T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·
         status: 200,
         json: async () => ({
           hourly: {
-            time: ['2026-12-20T18:00', '2026-12-20T19:00', '2026-12-20T20:00'],
+            time: [m1HourAt(-1), m1HourAt(0), m1HourAt(1)],
             temperature_2m: [4.2, 3.5, 2.8],
             apparent_temperature: [1.5, 0.9, 0.2],
             precipitation_probability: [20, 75, 40],
@@ -1769,7 +1776,7 @@ test('T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·
         status: 200,
         json: async () => ({
           hourly: {
-            time: ['2026-12-20T19:00'],
+            time: [m1HourAt(0)],
             pm2_5: [14],
           },
         }),
@@ -1790,6 +1797,7 @@ test('T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·
     // 1. 매치 상세에 venueGeo 좌표·길찾기 링크가 포함되는지 확인
     const detail = await ctx.req('GET', '/api/matches/1');
     assert.equal(detail.status, 200);
+    m1StartMs = kstToEpochMs(detail.data.match.startTime);
     assert.equal(detail.data.venueGeo.indoor, false);
     assert.ok(detail.data.venueGeo.lat > 35 && detail.data.venueGeo.lng > 127);
     assert.ok(detail.data.venueGeo.kakaoMapUrl.includes('map.kakao.com'));
@@ -2359,6 +2367,99 @@ test('T34: 직전 취소 도중 AUTO_PROMOTE 감사 로그 오류 주입 시 상
     assert.equal(after.match.confirmedCount, before.match.confirmedCount);
     assert.equal(after.logs.length, before.logs.length);
     assert.ok(!after.logs.some((l) => l.action === 'LATE_CANCEL_PARTICIPATION'));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T35: 시드 상대 날짜 — 기준 시각이 달라도 과거(#4·#6·#7)·미래(모집 중·정원 마감) 배치, #1·#2 시간 겹침, 기록 시각 인과 유지', async () => {
+  // 서로 다른 두 기준 시각 (두 번째는 자정 직전 경계)
+  for (const baseKst of ['2026-12-16T12:00', '2027-02-01T23:50']) {
+    const baseMs = kstToEpochMs(baseKst);
+    const db = openDb(':memory:', { seed: true, seedBaseTime: new Date(baseMs) });
+    try {
+      const matches = db.prepare('SELECT id, status, title, description, start_time, end_time FROM matches ORDER BY id').all();
+      const byId = new Map(matches.map((m) => [m.id, m]));
+      const startMs = (id) => kstToEpochMs(byId.get(id).start_time);
+
+      // 1. 이미 시작했어야 하는 매치(#7 COMPLETED, #6 TEAM_BATTLE CLOSED, #4 CLOSED)는 기준보다 과거
+      assert.equal(byId.get(7).status, 'COMPLETED');
+      assert.equal(byId.get(6).status, 'CLOSED');
+      assert.equal(byId.get(4).status, 'CLOSED');
+      for (const id of [4, 6, 7]) {
+        assert.ok(startMs(id) < baseMs, `[${baseKst}] #${id}(${byId.get(id).start_time})는 기준보다 과거여야 합니다.`);
+      }
+
+      // 2. 모집 중·정원 마감 매치는 모두 기준보다 미래
+      const openMatches = matches.filter((m) => m.status === 'RECRUITING' || m.status === 'FULL');
+      assert.equal(openMatches.length, 10);
+      for (const m of openMatches) {
+        assert.ok(kstToEpochMs(m.start_time) > baseMs, `[${baseKst}] #${m.id}(${m.start_time})는 기준보다 미래여야 합니다.`);
+      }
+
+      // 3. #1과 #2는 같은 날 시간이 겹치고, #6은 #5보다 이전
+      const m1 = byId.get(1);
+      const m2 = byId.get(2);
+      assert.equal(m1.start_time.slice(0, 10), m2.start_time.slice(0, 10));
+      assert.ok(m1.start_time < m2.end_time && m2.start_time < m1.end_time);
+      assert.ok(startMs(6) < startMs(5));
+
+      // 4. 같은 사람이 같은 시간대 두 활성 매치에 신청된 상태가 없다
+      const overlaps = db
+        .prepare(`
+          SELECT pa.user_id, a.id AS a_id, b.id AS b_id
+          FROM participations pa
+          JOIN matches a ON a.id = pa.match_id
+          JOIN participations pb ON pb.user_id = pa.user_id AND pb.match_id > pa.match_id
+          JOIN matches b ON b.id = pb.match_id
+          WHERE pa.status IN ('CONFIRMED', 'WAITLISTED') AND pb.status IN ('CONFIRMED', 'WAITLISTED')
+            AND a.status IN ('RECRUITING', 'FULL', 'CLOSED') AND b.status IN ('RECRUITING', 'FULL', 'CLOSED')
+            AND a.start_time < b.end_time AND b.start_time < a.end_time
+        `)
+        .all();
+      assert.deepEqual(overlaps, []);
+
+      // 5. 기록 시각 인과: 신청·대결 신청 < 경기 시작, 리뷰·POM은 경기 종료 이후·기준 이전, 모든 시드 기록은 기준 이전
+      for (const table of ['participations', 'match_challenges']) {
+        for (const row of db.prepare(`SELECT match_id, created_at FROM ${table}`).all()) {
+          assert.ok(Date.parse(row.created_at) < startMs(row.match_id), `[${baseKst}] ${table} #${row.match_id} 신청 시각`);
+        }
+      }
+      const m7EndMs = kstToEpochMs(byId.get(7).end_time);
+      for (const table of ['player_reviews', 'match_pom_votes']) {
+        for (const row of db.prepare(`SELECT created_at FROM ${table}`).all()) {
+          const at = Date.parse(row.created_at);
+          assert.ok(at > m7EndMs && at < baseMs, `[${baseKst}] ${table} 시각 ${row.created_at}`);
+        }
+      }
+      for (const table of ['matches', 'participations', 'match_challenges', 'scout_offers', 'match_audit_logs']) {
+        const latest = db.prepare(`SELECT MAX(created_at) AS at FROM ${table}`).get().at;
+        assert.ok(Date.parse(latest) < baseMs, `[${baseKst}] ${table} 최신 기록 ${latest}`);
+      }
+
+      // 6. 대기열 순서 유지: 매치 #1은 player1·player2 확정, player3 대기
+      const queue = db
+        .prepare(`
+          SELECT u.username, p.status FROM participations p JOIN users u ON u.id = p.user_id
+          WHERE p.match_id = 1 ORDER BY p.created_at ASC, p.id ASC
+        `)
+        .all();
+      assert.deepEqual(queue.map((q) => `${q.username}:${q.status}`), ['player1:CONFIRMED', 'player2:CONFIRMED', 'player3:WAITLISTED']);
+
+      // 7. 매치 제목·설명에 요일·공휴일 표현이 없다
+      for (const m of matches) {
+        assert.doesNotMatch(`${m.title} ${m.description}`, /요일|불금|주말|공휴일|크리스마스|성탄|이브|지난 /, `#${m.id} ${m.title}`);
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  // 8. 테스트 서버 시드(고정 기준 시각)에서 기본 테스트 시계는 모든 시드 매치보다 이전
+  const ctx = await startTestServer();
+  try {
+    const earliest = ctx.db.prepare('SELECT MIN(start_time) AS t FROM matches').get().t;
+    assert.ok(kstToEpochMs(TEST_DEFAULT_NOW_KST) < kstToEpochMs(earliest), `가장 이른 시드 매치 ${earliest}`);
   } finally {
     await ctx.close();
   }
