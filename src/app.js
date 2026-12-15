@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { createAuth } from './auth.js';
 import { createRepository } from './repository.js';
-import { createMatchService, getCancelPolicy, getMatchTimeRules } from './match-service.js';
+import { createMatchService, getCancelPolicy, getMatchTimeRules, kstToEpochMs } from './match-service.js';
 import { AppError, badInput, forbidden, notFound } from './errors.js';
 import { getMinTeamMembers } from './sports.js';
 import { createExternalApiClient, resolveVenueLocation } from './external-api.js';
@@ -169,7 +169,11 @@ export function createApp(db, options = {}) {
     if (!team) throw notFound('팀');
     const members = repo.listTeamMembers(teamId);
     const minRosterRequired = getMinTeamMembers(team.sport);
-    const recentMatches = repo.listTeamMatches(teamId, 6);
+    const nowMs = nowFn().getTime();
+    const recentMatches = repo.listTeamMatches(teamId, 6).map((m) => {
+      const rules = getMatchTimeRules(m, nowMs);
+      return { ...m, recruitExpired: rules.recruitExpired, displayStatus: rules.displayStatus };
+    });
     const myTeamIds = req.user ? new Set(repo.listUserTeams(req.user.id).map((t) => t.id)) : new Set();
     res.json({
       team: {
@@ -211,6 +215,10 @@ export function createApp(db, options = {}) {
     const matchType = typeof req.query.matchType === 'string' && req.query.matchType.trim() ? req.query.matchType.trim().toUpperCase() : undefined;
     const search = typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : undefined;
     const mine = req.query.mine === 'true';
+    const scope = typeof req.query.scope === 'string' && req.query.scope.trim() ? req.query.scope.trim() : 'upcoming';
+    if (scope !== 'upcoming' && scope !== 'past') {
+      throw badInput("scope는 'upcoming'(다가오는 경기) 또는 'past'(지난 경기)만 사용할 수 있습니다.");
+    }
 
     let hostId;
     if (mine) {
@@ -218,15 +226,22 @@ export function createApp(db, options = {}) {
       hostId = req.user.id;
     }
 
-    // 모집 기간 종료(recruitExpired)는 상세·서비스와 같은 함수·같은 nowFn으로 조회 시점에 판단한다.
-    // 기본 목록(상태 필터 포함)에서는 신청할 수 없는 만료 매치를 빼고,
-    // 내가 개설한 매치(mine=true)는 호스트가 모집 확정·출석 처리·취소할 수 있도록 그대로 둔다.
+    // 시작 여부·표시 상태(displayStatus)·모집 기간 종료(recruitExpired)는 상세·서비스와 같은 함수·같은 nowFn으로 조회 시점에 판단한다.
+    //  scope=upcoming(기본): 아직 시작하지 않은 매치만 (status 무관, 모집 기간 종료 매치도 여기서 빠진다), 정렬은 기존 그대로
+    //  scope=past: 이미 시작한 매치만, 시작 시각 내림차순(최근 것 먼저)
+    //  mine=true: 호스트가 모집 확정·출석 처리·완료·취소할 수 있도록 scope와 관계없이 전부 내려준다.
     const nowMs = nowFn().getTime();
-    const matches = repo
-      .listMatches({ sport, status, matchType, search, hostId })
-      .map((m) => ({ ...m, recruitExpired: getMatchTimeRules(m, nowMs).recruitExpired }))
-      .filter((m) => mine || !m.recruitExpired);
-    res.json({ matches });
+    let rows = repo.listMatches({ sport, status, matchType, search, hostId }).map((m) => {
+      const rules = getMatchTimeRules(m, nowMs);
+      return { started: rules.started, match: { ...m, recruitExpired: rules.recruitExpired, displayStatus: rules.displayStatus } };
+    });
+    if (!mine) {
+      rows = rows.filter((r) => (scope === 'past' ? r.started : !r.started));
+      if (scope === 'past') {
+        rows.sort((a, b) => kstToEpochMs(b.match.startTime) - kstToEpochMs(a.match.startTime) || b.match.id - a.match.id);
+      }
+    }
+    res.json({ matches: rows.map((r) => r.match) });
   });
 
   app.get('/api/matches/:id', auth.optionalAuth, (req, res) => {
@@ -342,14 +357,21 @@ export function createApp(db, options = {}) {
   });
 
   app.get('/api/participations/mine', auth.requireAuth, (req, res) => {
-    res.json({ participations: repo.listParticipationsByUser(req.user.id) });
+    // 참가 항목의 status는 참가 상태이므로 매치 표시 상태는 matchStatus와 같은 match 접두어로 붙인다.
+    const nowMs = nowFn().getTime();
+    const participations = repo.listParticipationsByUser(req.user.id).map((p) => {
+      const rules = getMatchTimeRules(repo.getMatchById(p.matchId), nowMs);
+      return { ...p, matchRecruitExpired: rules.recruitExpired, matchDisplayStatus: rules.displayStatus };
+    });
+    res.json({ participations });
   });
 
   app.get('/api/schedule/mine', auth.requireAuth, (req, res) => {
     const nowMs = nowFn().getTime();
     const items = repo.listUserSchedule(req.user.id).map((item) => {
       const match = repo.getMatchById(item.matchId);
-      const withTime = { ...item, recruitExpired: getMatchTimeRules(match, nowMs).recruitExpired };
+      const rules = getMatchTimeRules(match, nowMs);
+      const withTime = { ...item, recruitExpired: rules.recruitExpired, displayStatus: rules.displayStatus };
       if (item.relation !== 'PARTICIPANT') return withTime;
       const participation = repo.getParticipationById(item.participationId);
       return { ...withTime, cancelPolicy: getCancelPolicy(participation, match, nowMs) };

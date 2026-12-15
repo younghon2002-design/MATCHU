@@ -37,13 +37,23 @@ export function epochMsToKst(ms) {
 export function getMatchTimeRules(match, nowMs) {
   const startMs = kstToEpochMs(match.startTime);
   const started = nowMs >= startMs;
+  const ended = nowMs >= kstToEpochMs(match.endTime);
+  // 모집 기간 종료: 시작 시각이 지났는데 아직 모집 중·정원 마감인 매치 (DB 상태가 아니라 조회 시점에 계산하는 표시 상태)
+  const recruitExpired = (match.status === 'RECRUITING' || match.status === 'FULL') && started;
+  // 표시 상태: DB status에 경기 시각을 반영한 값 (저장하지 않는다)
+  //  RECRUITING·FULL → 시작 이후 RECRUIT_EXPIRED / CLOSED → 시작 이후 IN_PROGRESS, 종료 이후 AWAITING_RESULT
+  let displayStatus = match.status;
+  if (recruitExpired) displayStatus = 'RECRUIT_EXPIRED';
+  else if (match.status === 'CLOSED' && ended) displayStatus = 'AWAITING_RESULT';
+  else if (match.status === 'CLOSED' && started) displayStatus = 'IN_PROGRESS';
   return {
     started,
+    ended,
     attendanceOpen: nowMs >= startMs - ATTENDANCE_OPEN_BEFORE_MS,
     noShowOpen: nowMs >= startMs,
     lateCancelFrom: epochMsToKst(startMs - LATE_CANCEL_WINDOW_MS),
-    // 모집 기간 종료: 시작 시각이 지났는데 아직 모집 중·정원 마감인 매치 (DB 상태가 아니라 조회 시점에 계산하는 표시 상태)
-    recruitExpired: (match.status === 'RECRUITING' || match.status === 'FULL') && started,
+    recruitExpired,
+    displayStatus,
   };
 }
 

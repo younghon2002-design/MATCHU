@@ -2532,10 +2532,12 @@ test('T36: 모집 기간 종료 — 시작 시각이 지난 모집 매치는 기
     // 6. DB 상태는 그대로 RECRUITING (표시 상태일 뿐 저장하지 않는다)
     assert.equal(ctx.db.prepare('SELECT status FROM matches WHERE id = ?').get(matchId).status, 'RECRUITING');
 
-    // 7. 같은 시각, 과거 CLOSED(#4)·COMPLETED(#7) 매치는 기본 목록에 그대로 있고 recruitExpired false
+    // 7. 같은 시각, 과거 CLOSED(#4)·COMPLETED(#7) 매치는 지난 경기(scope=past) 목록에 있고 recruitExpired false
+    //    (기본 목록이 다가오는 경기만 보여 주도록 바뀌어, 확인 대상을 기본 목록 → scope=past 목록으로 변경)
+    const pastList = await listMatches('?scope=past');
     for (const id of [4, 7]) {
-      const item = defaultList.find((m) => m.id === id);
-      assert.ok(item, `매치 #${id}가 기본 목록에 있어야 합니다.`);
+      const item = pastList.find((m) => m.id === id);
+      assert.ok(item, `매치 #${id}가 지난 경기(scope=past) 목록에 있어야 합니다.`);
       assert.equal(item.recruitExpired, false);
     }
     //    아직 시작 전인 정원 마감 매치(#1, FULL)도 그대로 있다
@@ -2545,6 +2547,133 @@ test('T36: 모집 기간 종료 — 시작 시각이 지난 모집 매치는 기
     const closed = await ctx.req('POST', `/api/matches/${matchId}/close`, { token: host1.accessToken });
     assert.equal(closed.status, 200);
     assert.equal(closed.data.match.status, 'CLOSED');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('T37: 표시 상태(displayStatus)와 다가오는/지난 경기 목록 분리 — 경기 시각에 따라 CLOSED→IN_PROGRESS→AWAITING_RESULT, DB 상태 유지, scope=upcoming|past', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p1 = await ctx.login('player1');
+    const listMatches = async (query = '', token) => {
+      const res = await ctx.req('GET', `/api/matches${query}`, { token });
+      assert.equal(res.status, 200, JSON.stringify(res.data));
+      return res.data.matches;
+    };
+    const getDetail = async (id) => (await ctx.req('GET', `/api/matches/${id}`)).data;
+    const dbStatus = (id) => ctx.db.prepare('SELECT status FROM matches WHERE id = ?').get(id).status;
+    const createMatch = async (title, startTime, endTime) => {
+      const res = await ctx.req('POST', '/api/matches', {
+        token: host1.accessToken,
+        body: { title, sport: 'FUTSAL', location: '전북대 대운동장', startTime, endTime, fee: 5000, maxPlayers: 10 },
+      });
+      assert.equal(res.status, 201, JSON.stringify(res.data));
+      return res.data.match.id;
+    };
+
+    // 같은 날 세 매치: A(19시, 신청 → 모집 확정), B(10시, 시작 전 취소), C(15시, 모집 중 그대로)
+    const aId = await createMatch('표시 상태 테스트 A (모집 확정)', '2026-12-30T19:00', '2026-12-30T21:00');
+    const bId = await createMatch('표시 상태 테스트 B (시작 전 취소)', '2026-12-30T10:00', '2026-12-30T12:00');
+    const cId = await createMatch('표시 상태 테스트 C (모집 중 방치)', '2026-12-30T15:00', '2026-12-30T17:00');
+    const joined = await ctx.req('POST', `/api/matches/${aId}/participations`, { token: p1.accessToken });
+    assert.equal(joined.status, 201);
+    const closed = await ctx.req('POST', `/api/matches/${aId}/close`, { token: host1.accessToken });
+    assert.equal(closed.status, 200);
+    const cancelled = await ctx.req('POST', `/api/matches/${bId}/cancel`, {
+      token: host1.accessToken,
+      body: { reason: '구장 사정으로 경기를 취소합니다' },
+    });
+    assert.equal(cancelled.status, 200);
+
+    // 1. 시작 전: A는 CLOSED, upcoming(기본·명시) 목록에 있음 / B는 CANCELLED / C는 RECRUITING
+    const aBefore = await getDetail(aId);
+    assert.equal(aBefore.timeRules.started, false);
+    assert.equal(aBefore.timeRules.ended, false);
+    assert.equal(aBefore.timeRules.displayStatus, 'CLOSED');
+    assert.equal((await listMatches()).find((m) => m.id === aId)?.displayStatus, 'CLOSED');
+    assert.ok((await listMatches('?scope=upcoming')).some((m) => m.id === aId));
+    assert.ok(!(await listMatches('?scope=past')).some((m) => m.id === aId));
+    assert.equal((await getDetail(bId)).timeRules.displayStatus, 'CANCELLED');
+    assert.equal((await getDetail(cId)).timeRules.displayStatus, 'RECRUITING');
+    assert.equal(dbStatus(aId), 'CLOSED');
+
+    // 2. 시계를 A 시작 + 10분으로: A는 IN_PROGRESS, upcoming에서 빠지고 past에 있음
+    await ctx.setNowFromMatch(aId, 10);
+    const aStarted = await getDetail(aId);
+    assert.equal(aStarted.timeRules.started, true);
+    assert.equal(aStarted.timeRules.ended, false);
+    assert.equal(aStarted.timeRules.displayStatus, 'IN_PROGRESS');
+    assert.ok(!(await listMatches()).some((m) => m.id === aId));
+    const pastList = await listMatches('?scope=past');
+    assert.equal(pastList.find((m) => m.id === aId)?.displayStatus, 'IN_PROGRESS');
+    assert.equal(dbStatus(aId), 'CLOSED');
+
+    //    시작 전에 취소한 B는 CANCELLED, 시작이 지난 모집 중 C는 RECRUIT_EXPIRED
+    const bPast = pastList.find((m) => m.id === bId);
+    assert.equal(bPast?.displayStatus, 'CANCELLED');
+    assert.equal(bPast.recruitExpired, false);
+    const cPast = pastList.find((m) => m.id === cId);
+    assert.equal(cPast?.displayStatus, 'RECRUIT_EXPIRED');
+    assert.equal(cPast.recruitExpired, true);
+    assert.equal((await getDetail(cId)).timeRules.displayStatus, 'RECRUIT_EXPIRED');
+    assert.equal(dbStatus(cId), 'RECRUITING');
+
+    //    scope=past는 시작 시각 내림차순(최근 것 먼저): A(19시) → C(15시) → B(10시), 전체 목록도 내림차순
+    const pastIndex = (id) => pastList.findIndex((m) => m.id === id);
+    assert.ok(pastIndex(aId) < pastIndex(cId) && pastIndex(cId) < pastIndex(bId));
+    for (let i = 1; i < pastList.length; i += 1) {
+      assert.ok(
+        kstToEpochMs(pastList[i - 1].startTime) >= kstToEpochMs(pastList[i].startTime),
+        `scope=past 정렬 오류: #${pastList[i - 1].id}(${pastList[i - 1].startTime}) 다음 #${pastList[i].id}(${pastList[i].startTime})`,
+      );
+    }
+
+    //    잘못된 scope는 400 BAD_INPUT, 호스트의 mine=true는 scope와 관계없이 시작한 매치도 포함
+    const badScope = await ctx.req('GET', '/api/matches?scope=abc');
+    assert.equal(badScope.status, 400);
+    assert.equal(badScope.data.error.code, 'BAD_INPUT');
+    const mineList = await listMatches('?mine=true', host1.accessToken);
+    assert.equal(mineList.find((m) => m.id === aId)?.displayStatus, 'IN_PROGRESS');
+
+    //    일정(schedule/mine)·내 참가(participations/mine) 항목에도 같은 표시 상태
+    const sched = await ctx.req('GET', '/api/schedule/mine', { token: p1.accessToken });
+    assert.equal(sched.data.items.find((i) => i.matchId === aId)?.displayStatus, 'IN_PROGRESS');
+    const myParts = await ctx.req('GET', '/api/participations/mine', { token: p1.accessToken });
+    const myPartA = myParts.data.participations.find((p) => p.matchId === aId);
+    assert.equal(myPartA?.matchDisplayStatus, 'IN_PROGRESS');
+    assert.equal(myPartA.matchRecruitExpired, false);
+
+    //    팀 상세 recentMatches: 지난 팀 대결 #6(모집 확정, 종료 시각 경과)은 AWAITING_RESULT
+    const m6 = (await getDetail(6)).match;
+    const team = await ctx.req('GET', `/api/teams/${m6.homeTeamId}`);
+    assert.equal(team.status, 200);
+    assert.ok(team.data.recentMatches.length > 0);
+    for (const rm of team.data.recentMatches) {
+      assert.equal(typeof rm.displayStatus, 'string');
+      assert.equal(typeof rm.recruitExpired, 'boolean');
+    }
+    assert.equal(team.data.recentMatches.find((m) => m.id === 6)?.displayStatus, 'AWAITING_RESULT');
+
+    // 3. 시계를 A 종료 시각으로: AWAITING_RESULT, DB는 여전히 CLOSED
+    ctx.setNow(aStarted.match.endTime);
+    const aEnded = await getDetail(aId);
+    assert.equal(aEnded.timeRules.ended, true);
+    assert.equal(aEnded.timeRules.displayStatus, 'AWAITING_RESULT');
+    assert.equal(dbStatus(aId), 'CLOSED');
+
+    // 4. 출석 처리 + 완료 처리 → COMPLETED
+    const attendance = await ctx.req('POST', `/api/participations/${myPartA.id}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'ATTENDED' },
+    });
+    assert.equal(attendance.status, 200);
+    const completed = await ctx.req('POST', `/api/matches/${aId}/complete`, { token: host1.accessToken });
+    assert.equal(completed.status, 200);
+    assert.equal((await getDetail(aId)).timeRules.displayStatus, 'COMPLETED');
+    assert.equal((await listMatches('?scope=past')).find((m) => m.id === aId)?.displayStatus, 'COMPLETED');
+    assert.equal(dbStatus(aId), 'COMPLETED');
   } finally {
     await ctx.close();
   }
