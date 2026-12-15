@@ -362,9 +362,30 @@ function teamInitials(name) {
   return clean.slice(0, 2).toUpperCase();
 }
 
+const KST_DATETIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Seoul',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
 function formatDateTime(value) {
   if (!value) return '-';
-  return value.replace('T', ' ').slice(0, 16);
+  const str = String(value).trim();
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(str)) {
+    const date = new Date(str);
+    if (!Number.isNaN(date.getTime())) {
+      const parts = Object.fromEntries(
+        KST_DATETIME_FORMATTER.formatToParts(date).map((p) => [p.type, p.value])
+      );
+      const hour = parts.hour === '24' ? '00' : parts.hour;
+      return `${parts.year}-${parts.month}-${parts.day} ${hour}:${parts.minute}`;
+    }
+  }
+  return str.replace('T', ' ').slice(0, 16);
 }
 
 function formatWon(fee) {
@@ -4765,7 +4786,7 @@ async function init() {
   if (partyParam) state.pendingInvitePartyCode = partyParam.trim().toUpperCase();
   if (matchParam && /^\d+$/.test(matchParam)) {
     const matchId = Number(matchParam);
-    state.pendingInviteMatchId = matchId;
+    if (!state.user) state.pendingInviteMatchId = matchId;
     await openMatchDetail(matchId);
   }
 }
