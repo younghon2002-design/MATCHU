@@ -575,10 +575,10 @@ function populateCreateMatchOptions() {
   if (!select) return;
   const sport = document.querySelector('#createMatchForm select[name="sport"]')?.value || 'FUTSAL';
   const minReq = MIN_TEAM_MEMBERS[sport] || 5;
-  const captainTeams = getCaptainTeams();
+  const captainTeams = getCaptainTeams().filter((t) => t.sport === sport);
   select.innerHTML =
     captainTeams.length === 0
-      ? `<option value="">팀장인 팀이 없습니다 (팀 &amp; 랭킹에서 먼저 팀을 창단하세요)</option>`
+      ? `<option value="">이 종목의 팀장인 팀이 없습니다</option>`
       : captainTeams
           .map((t) => {
             const cnt = t.memberCount ?? 1;
@@ -2086,7 +2086,7 @@ function renderMatchDetail(data) {
   let interactiveSections = '';
 
   if (isBattle) {
-    const eligibleTeams = myCaptainTeams.filter((t) => t.id !== match.homeTeamId);
+    const eligibleTeams = myCaptainTeams.filter((t) => t.id !== match.homeTeamId && t.sport === match.sport);
     let challengeActionHtml = '';
     if (!state.user && match.status === 'RECRUITING') {
       challengeActionHtml = `
@@ -2105,7 +2105,7 @@ function renderMatchDetail(data) {
           <div id="detailActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           ${
             eligibleTeams.length === 0
-              ? `<p class="subtext" style="margin:0;">팀장(CAPTAIN)으로 등록된 팀이 있어야 대결을 신청할 수 있습니다. <strong>팀 &amp; 랭킹</strong> 탭에서 팀을 창단해보세요.</p>`
+              ? `<p class="subtext" style="margin:0;">이 매치 종목의 팀장인 팀이 없습니다. <strong>팀 &amp; 랭킹</strong> 탭에서 팀을 창단해보세요.</p>`
               : `
                 <form id="sendChallengeForm" class="stack">
                   <select name="challengerTeamId" class="input" style="max-width:360px;">
@@ -2218,7 +2218,7 @@ function renderMatchDetail(data) {
 
       playerSectionHtml = `
         <div class="detail-panel">
-          <h4>내 참가 신청 · 친구와 같이 신청 (플랩 방식)</h4>
+          <h4>내 참가 신청 · 초대 코드 합류</h4>
           <div id="detailActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           ${
             myParticipation
@@ -2242,7 +2242,6 @@ function renderMatchDetail(data) {
                 }`
               : `<div class="join-mode-tabs" id="joinModeTabs">
                   <button type="button" class="join-mode-btn ${defaultJoinMode === 'solo' ? 'active' : ''}" data-join-mode="solo">혼자 신청</button>
-                  <button type="button" class="join-mode-btn ${defaultJoinMode === 'friends' ? 'active' : ''}" data-join-mode="friends">친구와 같이 신청 (최대 3인)</button>
                   <button type="button" class="join-mode-btn ${defaultJoinMode === 'code' ? 'active' : ''}" data-join-mode="code">초대 코드 합류</button>
                 </div>
 
@@ -2255,12 +2254,6 @@ function renderMatchDetail(data) {
                     </select>
                     <button class="btn btn-dark" id="joinMatchBtn" ${!isOpenForJoin ? 'disabled' : ''}>${match.confirmedCount >= match.maxPlayers ? '대기열 신청' : '참가 신청하기'}</button>
                     ${state.user.penaltyActive ? `<span class="tag tag-rose">페널티 제한 상태 (서버 403 차단)</span>` : ''}
-                  </div>
-
-                  <div id="joinFriendsBox" class="two-col ${defaultJoinMode === 'friends' ? '' : 'hidden'}">
-                    <input id="friendUser1" class="input" placeholder="친구 1 아이디 (예: player2)" />
-                    <input id="friendUser2" class="input" placeholder="친구 2 아이디 (선택, 예: player3)" />
-                    <div class="span-2 muted" style="font-size:0.78rem;">친구와 함께 신청하면 같은 동반 코드로 묶여 팀 배정 시 같은 팀에 우선 배정됩니다. (한 명이라도 시간 중복·페널티·자리 부족 시 전원 거절)</div>
                   </div>
 
                   <div id="joinCodeBox" class="${defaultJoinMode === 'code' ? '' : 'hidden'}">
@@ -2544,7 +2537,6 @@ function bindDetailEvents(match, geo) {
     btn.addEventListener('click', () => {
       currentJoinMode = btn.dataset.joinMode;
       document.querySelectorAll('#joinModeTabs .join-mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      document.getElementById('joinFriendsBox')?.classList.toggle('hidden', currentJoinMode !== 'friends');
       document.getElementById('joinCodeBox')?.classList.toggle('hidden', currentJoinMode !== 'code');
     });
   });
@@ -2565,17 +2557,7 @@ function bindDetailEvents(match, geo) {
     const errBox = document.getElementById('detailActionError');
     errBox.classList.add('hidden');
     const body = { position };
-    if (currentJoinMode === 'friends') {
-      const f1 = document.getElementById('friendUser1')?.value.trim();
-      const f2 = document.getElementById('friendUser2')?.value.trim();
-      const friends = [f1, f2].filter(Boolean);
-      if (friends.length === 0) {
-        errBox.textContent = '함께 신청할 친구의 아이디를 1명 이상 입력해주세요.';
-        errBox.classList.remove('hidden');
-        return;
-      }
-      body.friendUsernames = friends;
-    } else if (currentJoinMode === 'code') {
+    if (currentJoinMode === 'code') {
       const code = document.getElementById('joinPartyCodeInput')?.value.trim();
       if (!code) {
         errBox.textContent = '친구에게 받은 초대 코드(예: P-A3F9)를 입력해주세요.';
@@ -2588,13 +2570,10 @@ function bindDetailEvents(match, geo) {
     try {
       const res = await api(`/api/matches/${match.id}/participations`, { method: 'POST', body });
       state.pendingInvitePartyCode = '';
-      const count = res.participations?.length || 1;
       const msg =
-        count > 1
-          ? `친구 포함 ${count}명 동반 신청 확정! (동반 코드: ${res.partyCode} · 같은 팀 우선 배정)`
-          : res.participation.status === 'CONFIRMED'
-            ? `매치 참가가 확정되었습니다. (초대 코드: ${res.partyCode})`
-            : '정원이 마감되어 대기열에 등록되었습니다.';
+        res.participation.status === 'CONFIRMED'
+          ? `매치 참가가 확정되었습니다. (초대 코드: ${res.partyCode})`
+          : '정원이 마감되어 대기열에 등록되었습니다.';
       showToast(msg);
       await syncCurrentUser();
       await loadAllOverview();
