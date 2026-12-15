@@ -161,8 +161,7 @@
                       <option value="RECRUITING">모집 중</option>
                       <option value="FULL">정원 마감</option>
                       <option value="CLOSED">매치 확정</option>
-                      <option value="COMPLETED">경기 완료</option>
-                      <option value="CANCELLED">취소됨</option>
+                      <option value="CANCELLED">경기 취소</option>
                     </select>
                   </label>
                   <label class="field">
@@ -196,6 +195,25 @@
 
         <!-- MATCH CARDS GRID -->
         <div id="matchesGrid" class="matches-grid"></div>
+
+        <!-- PAST MATCHES TOGGLE & SECTION -->
+        <div class="past-matches-wrap">
+          <div class="past-matches-bar">
+            <button type="button" id="togglePastMatchesBtn" class="btn btn-outline past-toggle-btn" aria-expanded="false" aria-controls="pastMatchesSection">
+              <span id="togglePastMatchesLabel">지난 경기 보기</span>
+            </button>
+          </div>
+          <div id="pastMatchesSection" class="past-matches-section hidden">
+            <div class="past-matches-head">
+              <div class="past-matches-title-row">
+                <h3>지난 경기</h3>
+                <span id="pastMatchesCountLabel" class="muted num"></span>
+              </div>
+              <span class="muted past-matches-hint">최근 경기부터 표시돼요</span>
+            </div>
+            <div id="pastMatchesGrid" class="matches-grid"></div>
+          </div>
+        </div>
       </section>
 
       <!-- VIEW: TEAMS & LEADERBOARD (Clean 1-Column + Modal Create) -->

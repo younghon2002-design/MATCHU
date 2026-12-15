@@ -1523,8 +1523,8 @@ body.modal-open { overflow: hidden; }
 .tag-neutral { background: var(--surface-subtle); color: var(--ink-secondary); border: 1px solid #e2e8f0; }
 .tag-EXPIRED { background: var(--surface-subtle); color: var(--ink-secondary); border: 1px solid var(--border-strong); }
 .tag-dark { background: var(--ink); color: #ffffff; }
-.tag-green, .tag-RECRUITING, .tag-CONFIRMED, .tag-ATTENDED, .tag-ACCEPTED { background: var(--accent-soft); color: var(--accent-hover); border: 1px solid var(--accent-border); }
-.tag-amber, .tag-FULL, .tag-WAITLISTED, .tag-PENDING, .tag-TEAM_BATTLE, .tag-LATE_CANCELLED { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-border); }
+.tag-green, .tag-RECRUITING, .tag-IN_PROGRESS, .tag-CONFIRMED, .tag-ATTENDED, .tag-ACCEPTED { background: var(--accent-soft); color: var(--accent-hover); border: 1px solid var(--accent-border); }
+.tag-amber, .tag-FULL, .tag-AWAITING_RESULT, .tag-WAITLISTED, .tag-PENDING, .tag-TEAM_BATTLE, .tag-LATE_CANCELLED { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-border); }
 .tag-blue, .tag-CLOSED, .tag-MERCENARY { background: var(--blue-soft); color: var(--blue-ink); border: 1px solid var(--blue-border); }
 .tag-purple, .tag-COMPLETED { background: var(--purple-soft); color: var(--purple-ink); border: 1px solid var(--purple-border); }
 .tag-rose, .tag-CANCELLED, .tag-NO_SHOW, .tag-MATCH_CANCELLED, .tag-REJECTED, .tag-WITHDRAWN { background: var(--rose-soft); color: var(--rose-ink); border: 1px solid var(--rose-border); }
@@ -1659,6 +1659,44 @@ body.modal-open { overflow: hidden; }
   font-size: 0.8rem;
   line-height: 1.45;
   color: var(--ink-secondary);
+}
+
+.past-matches-wrap {
+  margin-top: 24px;
+}
+.past-matches-bar {
+  display: flex;
+  justify-content: center;
+}
+.past-toggle-btn {
+  min-width: 176px;
+}
+.past-matches-section {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+.past-matches-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.past-matches-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.past-matches-title-row h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+.past-matches-hint {
+  font-size: 0.8rem;
 }
 
 .btn-sm { padding: 6px 13px; font-size: 0.79rem; border-radius: 9px; }

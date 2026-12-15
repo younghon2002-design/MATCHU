@@ -124,15 +124,41 @@ function renderScoutPositionPills() {
   });
 }
 const SKILL_LABELS = { ANY: '실력 무관', BEGINNER: '입문', INTERMEDIATE: '초중급', ADVANCED: '상급' };
-const MATCH_STATUS_LABELS = { RECRUITING: '모집 중', FULL: '정원 마감', CLOSED: '매치 확정', COMPLETED: '경기 완료', CANCELLED: '취소됨' };
+const DISPLAY_STATUS_LABELS = {
+  RECRUITING: '모집 중',
+  FULL: '정원 마감',
+  CLOSED: '매치 확정',
+  RECRUIT_EXPIRED: '모집 기간 종료',
+  IN_PROGRESS: '경기 중',
+  AWAITING_RESULT: '결과 대기',
+  COMPLETED: '경기 종료',
+  CANCELLED: '경기 취소',
+};
+const MATCH_STATUS_LABELS = {
+  RECRUITING: '모집 중',
+  FULL: '정원 마감',
+  CLOSED: '매치 확정',
+  COMPLETED: '경기 종료',
+  CANCELLED: '경기 취소',
+};
 
-function renderMatchStatusBadge(status, { recruitExpired = false, dot = false } = {}) {
-  if (recruitExpired) {
-    return `<span class="tag tag-EXPIRED">모집 기간 종료</span>`;
-  }
-  const label = MATCH_STATUS_LABELS[status] || status;
-  const prefix = dot && status === 'RECRUITING' ? '● ' : '';
-  return `<span class="tag tag-${status}">${prefix}${label}</span>`;
+function resolveDisplayStatus(status, { displayStatus = '', recruitExpired = false } = {}) {
+  if (displayStatus && DISPLAY_STATUS_LABELS[displayStatus]) return displayStatus;
+  if (recruitExpired) return 'RECRUIT_EXPIRED';
+  return status || '';
+}
+
+function getDisplayStatusLabel(status, opts = {}) {
+  const code = resolveDisplayStatus(status, opts);
+  return DISPLAY_STATUS_LABELS[code] || MATCH_STATUS_LABELS[code] || code;
+}
+
+function renderMatchStatusBadge(status, { displayStatus = '', recruitExpired = false, dot = false } = {}) {
+  const code = resolveDisplayStatus(status, { displayStatus, recruitExpired });
+  const label = DISPLAY_STATUS_LABELS[code] || MATCH_STATUS_LABELS[code] || code;
+  const tagClass = code === 'RECRUIT_EXPIRED' ? 'tag-EXPIRED' : `tag-${code}`;
+  const prefix = dot && (code === 'RECRUITING' || code === 'IN_PROGRESS') ? '● ' : '';
+  return `<span class="tag ${tagClass}">${prefix}${label}</span>`;
 }
 const PART_STATUS_LABELS = { CONFIRMED: '참가 확정', WAITLISTED: '대기열', CANCELLED: '본인 취소', LATE_CANCELLED: '직전 취소', ATTENDED: '출석 완료', NO_SHOW: '노쇼', MATCH_CANCELLED: '매치 취소됨' };
 const CHALLENGE_STATUS_LABELS = { PENDING: '수락 대기', ACCEPTED: '대결 성사', REJECTED: '거절됨', WITHDRAWN: '신청 철회' };
@@ -268,6 +294,8 @@ const state = {
   offerTab: 'received',
   allMatches: [],
   matches: [],
+  showPastMatches: false,
+  pastMatches: [],
   teams: [],
   profiles: [],
   activeMatchId: null,
@@ -1161,7 +1189,7 @@ function renderHeroSpotlight(allMatches) {
       <div class="spotlight-card" data-spot-id="${featured.id}">
         <div class="spotlight-head">
           <span class="spotlight-kicker">FEATURED TEAM BATTLE</span>
-          ${renderMatchStatusBadge(featured.status, { recruitExpired: Boolean(featured.recruitExpired), dot: true })}
+          ${renderMatchStatusBadge(featured.status, { displayStatus: featured.displayStatus, recruitExpired: Boolean(featured.recruitExpired), dot: true })}
         </div>
         <div class="spotlight-vs">
           <div class="spot-side">
@@ -1186,7 +1214,7 @@ function renderHeroSpotlight(allMatches) {
       <div class="spotlight-card" data-spot-id="${featured.id}">
         <div class="spotlight-head">
           <span class="spotlight-kicker">Featured Match</span>
-          ${renderMatchStatusBadge(featured.status, { recruitExpired: Boolean(featured.recruitExpired) })}
+          ${renderMatchStatusBadge(featured.status, { displayStatus: featured.displayStatus, recruitExpired: Boolean(featured.recruitExpired) })}
         </div>
         <h3 style="margin:0;color:var(--ink);">${escapeHtml(featured.title)}</h3>
         <div class="spotlight-foot">
@@ -1314,30 +1342,148 @@ function renderActiveFilterBar() {
 
 function getCardUserBadgesHtml(m) {
   const badges = [];
+  const effectiveStatus = resolveDisplayStatus(m.status, { displayStatus: m.displayStatus, recruitExpired: Boolean(m.recruitExpired) });
+  const isUpcomingRecruitable = effectiveStatus === 'RECRUITING' || effectiveStatus === 'FULL';
   if (state.user) {
     const mine = state.myParticipations.find((p) => p.matchId === m.id && ['CONFIRMED', 'WAITLISTED', 'ATTENDED'].includes(p.status));
     if (mine) {
       if (mine.status === 'WAITLISTED') {
         badges.push(`<span class="tag badge-my-waitlist">대기 중</span>`);
+      } else if (mine.status === 'ATTENDED') {
+        badges.push(`<span class="tag badge-my-joined">✓ 출석 완료</span>`);
       } else {
         badges.push(`<span class="tag badge-my-joined">✓ 내 참가 확정</span>`);
       }
-    } else if (m.matchType === 'MERCENARY' && ['RECRUITING', 'FULL'].includes(m.status) && m.hostId !== state.user.id) {
+    } else if (m.matchType === 'MERCENARY' && isUpcomingRecruitable && m.hostId !== state.user.id) {
       const hasOverlap = state.myParticipations.some(
-        (p) => p.status === 'CONFIRMED' && p.matchStartTime && p.matchEndTime && m.startTime < p.matchEndTime && p.matchStartTime < m.endTime
+        (p) =>
+          p.status === 'CONFIRMED' &&
+          !['COMPLETED', 'CANCELLED', 'RECRUIT_EXPIRED'].includes(p.matchDisplayStatus || p.matchStatus) &&
+          p.matchStartTime &&
+          p.matchEndTime &&
+          m.startTime < p.matchEndTime &&
+          p.matchStartTime < m.endTime
       );
       if (hasOverlap) {
         badges.push(`<span class="tag badge-time-warn">⚠ 내 일정과 겹침</span>`);
       }
     }
   }
-  if (m.matchType === 'MERCENARY' && m.status === 'RECRUITING') {
+  if (m.matchType === 'MERCENARY' && effectiveStatus === 'RECRUITING') {
     const rem = m.maxPlayers - m.confirmedCount;
     if (rem > 0 && rem <= 2) {
       badges.push(`<span class="tag badge-urgent">마감 임박</span>`);
     }
   }
   return badges.length ? `<div class="card-user-badges">${badges.join('')}</div>` : '';
+}
+
+function buildMatchCardHtml(m) {
+  const coverSrc = getVenueCoverImage(m);
+  const effectiveStatus = resolveDisplayStatus(m.status, { displayStatus: m.displayStatus, recruitExpired: Boolean(m.recruitExpired) });
+  const badgeHtml = renderMatchStatusBadge(m.status, { displayStatus: m.displayStatus, recruitExpired: Boolean(m.recruitExpired) });
+
+  if (m.matchType === 'TEAM_BATTLE') {
+    const centerHtml =
+      m.status === 'COMPLETED' && m.scoreA !== null
+        ? `<div class="score-badge">${m.scoreA} : ${m.scoreB}</div>`
+        : `<div class="vs-mark-display vs-card">VS</div>`;
+
+    const awayHtml = m.awayTeamId
+      ? `
+        <div class="cvs-side">
+          <div class="crest crest-sm" style="--team-color:${escapeHtml(m.awayTeamColor)}">${escapeHtml(teamInitials(m.awayTeamName))}</div>
+          <div class="cvs-name">${escapeHtml(m.awayTeamName)}</div>
+          <div class="cvs-sub num">${m.awayTeamRecord.wins}승 ${m.awayTeamRecord.draws}무 ${m.awayTeamRecord.losses}패</div>
+        </div>
+      `
+      : `
+        <div class="cvs-side">
+          <div class="crest crest-sm crest-open">?</div>
+          <div class="cvs-name">도전자 모집 중</div>
+          <div class="cvs-sub cvs-sub-amber">신청 ${m.pendingChallengeCount}팀</div>
+        </div>
+      `;
+
+    return `
+      <article class="match-card match-card-battle" data-match-id="${m.id}">
+        <div class="card-cover card-cover-battle">
+          <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
+          <div class="card-cover-scrim"></div>
+          <div class="cover-top">
+            <span class="cover-pill cover-pill-battle">팀 대결 · ${SPORT_LABELS[m.sport] || m.sport}</span>
+            ${badgeHtml}
+          </div>
+          <div class="cover-vs-overlay">
+            <div class="cvs-side">
+              <div class="crest crest-sm" style="--team-color:${escapeHtml(m.homeTeamColor)}">${escapeHtml(teamInitials(m.homeTeamName))}</div>
+              <div class="cvs-name">${escapeHtml(m.homeTeamName)}</div>
+              <div class="cvs-sub num">${m.homeTeamRecord.wins}승 ${m.homeTeamRecord.draws}무 ${m.homeTeamRecord.losses}패</div>
+            </div>
+            ${centerHtml}
+            ${awayHtml}
+          </div>
+        </div>
+        <div class="card-body">
+          ${getCardUserBadgesHtml(m)}
+          <h3>${escapeHtml(m.title)}</h3>
+          <div class="meta-stack">
+            <div class="meta-row"><span class="num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span></div>
+            <div class="meta-row"><span>${escapeHtml(m.location)}</span>${getCardWeatherChipHtml(m)}</div>
+          </div>
+          <div class="battle-card-foot">
+            <strong class="card-price-main num">팀당 ${formatWon(m.fee)}</strong>
+            <span class="card-cta-link card-cta-link-battle">대결 보기 ↗</span>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  const pct = Math.min(100, Math.round((m.confirmedCount / m.maxPlayers) * 100));
+  const fillClass = m.confirmedCount >= m.maxPlayers ? 'full' : '';
+  const capRightClass = m.waitlistCount > 0 && effectiveStatus === 'FULL' ? 'cap-amber' : 'cap-mint';
+  const capRightText =
+    effectiveStatus === 'COMPLETED'
+      ? `★ 선수 평가 ${m.reviewCount || 0}건`
+      : ['IN_PROGRESS', 'AWAITING_RESULT', 'RECRUIT_EXPIRED', 'CANCELLED'].includes(effectiveStatus)
+        ? DISPLAY_STATUS_LABELS[effectiveStatus]
+        : m.waitlistCount > 0
+          ? `대기열 ${m.waitlistCount}명`
+          : effectiveStatus === 'RECRUITING'
+            ? `${m.maxPlayers - m.confirmedCount}자리 남음`
+            : getDisplayStatusLabel(m.status, { displayStatus: m.displayStatus, recruitExpired: Boolean(m.recruitExpired) });
+
+  return `
+    <article class="match-card" data-match-id="${m.id}">
+      <div class="card-cover">
+        <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
+        <div class="card-cover-scrim"></div>
+        <div class="cover-top" style="justify-content:flex-end;">
+          ${badgeHtml}
+        </div>
+        <div class="cover-bottom-bar">
+          <span class="cover-time num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span>
+        </div>
+      </div>
+      <div class="card-body">
+        ${getCardUserBadgesHtml(m)}
+        <h3>${escapeHtml(m.title)}</h3>
+        <div class="card-meta-clean">${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel} · ${escapeHtml(m.location)}${getCardWeatherChipHtml(m)}</div>
+        <div class="muted" style="font-size:0.8rem;">호스트 ${escapeHtml(m.hostName)}${m.scoreA !== null ? ` · 최종 ${m.scoreA}:${m.scoreB}` : ''}</div>
+        <div class="card-price-main num">${formatWon(m.fee)}</div>
+        <div class="capacity-block">
+          <div class="capacity-head">
+            <span class="num">확정 <strong>${m.confirmedCount}</strong> / ${m.maxPlayers}명</span>
+            <span class="${capRightClass}">${capRightText}</span>
+          </div>
+          <div class="capacity-track">
+            <div class="capacity-fill ${fillClass}" style="width: ${pct}%"></div>
+          </div>
+        </div>
+      </div>
+    </article>
+  `;
 }
 
 async function loadMatches() {
@@ -1354,126 +1500,59 @@ async function loadMatches() {
     renderHomeRangeCalendar();
     renderActiveFilterBar();
     renderMatches(applyClientDateAndSort(matches));
+    if (state.showPastMatches) {
+      await loadPastMatches();
+    }
   } catch (err) {
     showToast(err.message, 'error');
   }
 }
 
-function renderMatches(matches) {
-  const grid = document.getElementById('matchesGrid');
-  const countLabel = document.getElementById('matchesCountLabel');
-  if (countLabel) countLabel.textContent = `총 ${matches.length}개의 매치`;
+async function loadPastMatches() {
+  const params = new URLSearchParams();
+  params.set('scope', 'past');
+  if (state.filters.matchType) params.set('matchType', state.filters.matchType);
+  if (state.filters.sport) params.set('sport', state.filters.sport);
+  if (state.filters.search) params.set('search', state.filters.search);
 
+  try {
+    const { matches } = await api(`/api/matches?${params.toString()}`);
+    state.pastMatches = matches || [];
+    renderPastMatches(state.pastMatches);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function renderPastMatches(matches) {
+  const section = document.getElementById('pastMatchesSection');
+  const grid = document.getElementById('pastMatchesGrid');
+  const countLabel = document.getElementById('pastMatchesCountLabel');
+  if (!section || !grid) return;
+
+  if (countLabel) countLabel.textContent = `${matches.length}개`;
   if (matches.length === 0) {
-    grid.innerHTML = `<div class="empty-state">조건에 맞는 매치가 없습니다. 날짜나 필터를 변경해보세요.</div>`;
+    grid.innerHTML = `<div class="empty-state">조건에 맞는 지난 경기가 없습니다.</div>`;
     return;
   }
 
-  grid.innerHTML = matches
-    .map((m) => {
-      const coverSrc = getVenueCoverImage(m);
-      if (m.matchType === 'TEAM_BATTLE') {
-        const centerHtml =
-          m.status === 'COMPLETED' && m.scoreA !== null
-            ? `<div class="score-badge">${m.scoreA} : ${m.scoreB}</div>`
-            : `<div class="vs-mark-display vs-card">VS</div>`;
+  grid.innerHTML = matches.map((m) => buildMatchCardHtml(m)).join('');
+  grid.querySelectorAll('.match-card').forEach((card) => {
+    card.addEventListener('click', () => openMatchDetail(Number(card.dataset.matchId)));
+  });
+}
 
-        const awayHtml = m.awayTeamId
-          ? `
-            <div class="cvs-side">
-              <div class="crest crest-sm" style="--team-color:${escapeHtml(m.awayTeamColor)}">${escapeHtml(teamInitials(m.awayTeamName))}</div>
-              <div class="cvs-name">${escapeHtml(m.awayTeamName)}</div>
-              <div class="cvs-sub num">${m.awayTeamRecord.wins}승 ${m.awayTeamRecord.draws}무 ${m.awayTeamRecord.losses}패</div>
-            </div>
-          `
-          : `
-            <div class="cvs-side">
-              <div class="crest crest-sm crest-open">?</div>
-              <div class="cvs-name">도전자 모집 중</div>
-              <div class="cvs-sub cvs-sub-amber">신청 ${m.pendingChallengeCount}팀</div>
-            </div>
-          `;
+function renderMatches(matches) {
+  const grid = document.getElementById('matchesGrid');
+  const countLabel = document.getElementById('matchesCountLabel');
+  if (countLabel) countLabel.textContent = `다가오는 경기 ${matches.length}개`;
 
-        return `
-          <article class="match-card match-card-battle" data-match-id="${m.id}">
-            <div class="card-cover card-cover-battle">
-              <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
-              <div class="card-cover-scrim"></div>
-              <div class="cover-top">
-                <span class="cover-pill cover-pill-battle">팀 대결 · ${SPORT_LABELS[m.sport] || m.sport}</span>
-                ${renderMatchStatusBadge(m.status, { recruitExpired: Boolean(m.recruitExpired) })}
-              </div>
-              <div class="cover-vs-overlay">
-                <div class="cvs-side">
-                  <div class="crest crest-sm" style="--team-color:${escapeHtml(m.homeTeamColor)}">${escapeHtml(teamInitials(m.homeTeamName))}</div>
-                  <div class="cvs-name">${escapeHtml(m.homeTeamName)}</div>
-                  <div class="cvs-sub num">${m.homeTeamRecord.wins}승 ${m.homeTeamRecord.draws}무 ${m.homeTeamRecord.losses}패</div>
-                </div>
-                ${centerHtml}
-                ${awayHtml}
-              </div>
-            </div>
-            <div class="card-body">
-              ${getCardUserBadgesHtml(m)}
-              <h3>${escapeHtml(m.title)}</h3>
-              <div class="meta-stack">
-                <div class="meta-row"><span class="num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span></div>
-                <div class="meta-row"><span>${escapeHtml(m.location)}</span>${getCardWeatherChipHtml(m)}</div>
-              </div>
-              <div class="battle-card-foot">
-                <strong class="card-price-main num">팀당 ${formatWon(m.fee)}</strong>
-                <span class="card-cta-link card-cta-link-battle">대결 보기 ↗</span>
-              </div>
-            </div>
-          </article>
-        `;
-      }
+  if (matches.length === 0) {
+    grid.innerHTML = `<div class="empty-state">조건에 맞는 다가오는 매치가 없습니다. 날짜나 필터를 변경해보세요.</div>`;
+    return;
+  }
 
-      const pct = Math.min(100, Math.round((m.confirmedCount / m.maxPlayers) * 100));
-      const fillClass = m.confirmedCount >= m.maxPlayers ? 'full' : '';
-      const capRightClass = m.waitlistCount > 0 ? 'cap-amber' : 'cap-mint';
-      const capRightText =
-        m.status === 'COMPLETED'
-          ? `★ 선수 평가 ${m.reviewCount || 0}건`
-          : m.waitlistCount > 0
-            ? `대기열 ${m.waitlistCount}명`
-            : m.status === 'RECRUITING'
-              ? `${m.maxPlayers - m.confirmedCount}자리 남음`
-              : MATCH_STATUS_LABELS[m.status];
-
-      return `
-        <article class="match-card" data-match-id="${m.id}">
-          <div class="card-cover">
-            <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
-            <div class="card-cover-scrim"></div>
-            <div class="cover-top" style="justify-content:flex-end;">
-              ${renderMatchStatusBadge(m.status, { recruitExpired: Boolean(m.recruitExpired) })}
-            </div>
-            <div class="cover-bottom-bar">
-              <span class="cover-time num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span>
-            </div>
-          </div>
-          <div class="card-body">
-            ${getCardUserBadgesHtml(m)}
-            <h3>${escapeHtml(m.title)}</h3>
-            <div class="card-meta-clean">${SPORT_LABELS[m.sport] || m.sport} · ${SKILL_LABELS[m.skillLevel] || m.skillLevel} · ${escapeHtml(m.location)}${getCardWeatherChipHtml(m)}</div>
-            <div class="muted" style="font-size:0.8rem;">호스트 ${escapeHtml(m.hostName)}${m.scoreA !== null ? ` · 최종 ${m.scoreA}:${m.scoreB}` : ''}</div>
-            <div class="card-price-main num">${formatWon(m.fee)}</div>
-            <div class="capacity-block">
-              <div class="capacity-head">
-                <span class="num">확정 <strong>${m.confirmedCount}</strong> / ${m.maxPlayers}명</span>
-                <span class="${capRightClass}">${capRightText}</span>
-              </div>
-              <div class="capacity-track">
-                <div class="capacity-fill ${fillClass}" style="width: ${pct}%"></div>
-              </div>
-            </div>
-          </div>
-        </article>
-      `;
-    })
-    .join('');
-
+  grid.innerHTML = matches.map((m) => buildMatchCardHtml(m)).join('');
   grid.querySelectorAll('.match-card').forEach((card) => {
     card.addEventListener('click', () => openMatchDetail(Number(card.dataset.matchId)));
   });
@@ -2139,10 +2218,24 @@ function renderMatchDetail(data) {
   const attendanceOpen = Boolean(timeRules.attendanceOpen);
   const noShowOpen = Boolean(timeRules.noShowOpen);
   const recruitExpired = Boolean(timeRules.recruitExpired);
+  const displayStatus = resolveDisplayStatus(match.status, { displayStatus: timeRules.displayStatus, recruitExpired });
+  const hostStatusNoticeText =
+    displayStatus === 'RECRUIT_EXPIRED'
+      ? '모집 기간이 끝났어요. 모집 확정 후 출석을 처리하거나, 매치를 취소할 수 있어요.'
+      : displayStatus === 'IN_PROGRESS'
+        ? '경기가 진행 중이에요. 출석 체크를 할 수 있어요.'
+        : displayStatus === 'AWAITING_RESULT'
+          ? isBattle
+            ? '경기가 끝났어요. 스코어를 입력하거나 원정 노쇼를 처리해 주세요.'
+            : '경기가 끝났어요. 출석과 결과를 입력해 주세요.'
+          : '';
+  const hostStatusNoticeHtml = hostStatusNoticeText
+    ? `<p class="lock-notice" style="margin:0 0 12px;">${hostStatusNoticeText}</p>`
+    : '';
 
   document.getElementById('detailBadges').innerHTML = `
     <span class="tag ${isBattle ? 'tag-dark' : 'tag-MERCENARY'}">${isBattle ? '팀 대결' : '용병 매치'}</span>
-    ${renderMatchStatusBadge(match.status, { recruitExpired })}
+    ${renderMatchStatusBadge(match.status, { displayStatus, recruitExpired })}
   `;
   document.getElementById('detailTitle').textContent = match.title;
 
@@ -2157,7 +2250,7 @@ function renderMatchDetail(data) {
   const flowHtml = `
     <div class="flow-rail">
       ${steps.map((s) => `<span class="flow-node ${match.status === s ? 'current' : ''}">${MATCH_STATUS_LABELS[s]}</span>`).join('<span>→</span>')}
-      ${match.status === 'CANCELLED' ? `<span class="flow-node cancelled">취소됨</span>` : ''}
+      ${match.status === 'CANCELLED' ? `<span class="flow-node cancelled">경기 취소</span>` : ''}
     </div>
   `;
 
@@ -2208,13 +2301,10 @@ function renderMatchDetail(data) {
 
     let battleHostHtml = '';
     if (isHostOrAdmin) {
-      const hostExpiredNoticeHtml = recruitExpired
-        ? `<p class="lock-notice" style="margin:0 0 12px;">모집 기간이 끝났어요. 모집 확정 후 출석을 처리하거나, 매치를 취소할 수 있어요.</p>`
-        : '';
       battleHostHtml = `
         <div class="detail-panel">
           <h4>홈 팀장 · 관리자 매치 운영</h4>
-          ${hostExpiredNoticeHtml}
+          ${hostStatusNoticeHtml}
           <div id="hostActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           ${
             match.status === 'CLOSED'
@@ -2391,13 +2481,10 @@ function renderMatchDetail(data) {
 
     let hostSectionHtml = '';
     if (isHostOrAdmin) {
-      const hostExpiredNoticeHtml = recruitExpired
-        ? `<p class="lock-notice" style="margin:0 0 12px;">모집 기간이 끝났어요. 모집 확정 후 출석을 처리하거나, 매치를 취소할 수 있어요.</p>`
-        : '';
       hostSectionHtml = `
         <div class="detail-panel">
           <h4>호스트 · 관리자 운영</h4>
-          ${hostExpiredNoticeHtml}
+          ${hostStatusNoticeHtml}
           <div id="hostActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           <div class="action-row" style="margin-bottom:12px;">
             ${['RECRUITING', 'FULL', 'CLOSED'].includes(match.status) ? `<button class="btn btn-outline btn-sm" id="assignTeamsBtn">포지션 균형 A/B 팀 배정</button>` : ''}
@@ -3241,7 +3328,7 @@ async function openTeamDetailModal(teamId) {
                 </div>
                 <div class="action-row" style="gap:6px;">
                   ${m.scoreA !== null && m.scoreB !== null ? `<strong class="num">${m.scoreA} : ${m.scoreB}</strong>` : ''}
-                  ${renderMatchStatusBadge(m.status, { recruitExpired: Boolean(m.recruitExpired) })}
+                  ${renderMatchStatusBadge(m.status, { displayStatus: m.displayStatus, recruitExpired: Boolean(m.recruitExpired) })}
                 </div>
               </button>`
             )
@@ -3861,7 +3948,7 @@ function classifyScheduleItem(item) {
           ? '직전 취소'
           : item.participationStatus === 'CANCELLED'
             ? '본인 취소'
-            : '매치 취소됨';
+            : '경기 취소';
     const badgeClass =
       item.participationStatus === 'LATE_CANCELLED' ? 'tag-LATE_CANCELLED' : 'tag-CANCELLED';
     return { tone: 'muted', badgeText: label, badgeClass, isUpcoming: false, isCompleted: false };
@@ -3913,23 +4000,41 @@ function pickInitialCalendarMonth(items) {
   return { year: now.getFullYear(), month: now.getMonth() };
 }
 
-function formatScheduleSubtitle(item) {
+function formatScheduleSubtitle(item, { omitStatus = false } = {}) {
   const sport = SPORT_LABELS[item.sport] || item.sport;
-  const statusText = item.recruitExpired ? '모집 기간 종료' : (MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus);
+  const statusText = getDisplayStatusLabel(item.matchStatus, {
+    displayStatus: item.displayStatus,
+    recruitExpired: Boolean(item.recruitExpired),
+  });
+  const suffix = omitStatus ? '' : ` · ${statusText}`;
   if (item.relation === 'HOST') {
     const extra = item.matchType === 'TEAM_BATTLE' ? '홈 팀 대결 운영' : `확정 ${item.confirmedCount ?? 0}/${item.maxPlayers ?? '-'}명`;
-    return `${sport} · ${extra} · ${statusText}`;
+    return `${sport} · ${extra}${suffix}`;
   }
   if (item.relation === 'TEAM_BATTLE') {
-    return `${sport} · ${item.teamRoleLabel || '팀 대결'} · ${statusText}`;
+    return `${sport} · ${item.teamRoleLabel || '팀 대결'}${suffix}`;
   }
   const teamTxt = item.team ? ` · ${item.team === 'A' ? 'RED 팀' : 'BLUE 팀'}` : '';
-  return `${sport}${teamTxt} · 포지션 ${POSITION_SHORT_LABELS[item.position] || item.position || 'ALL'} · ${statusText}`;
+  return `${sport}${teamTxt} · 포지션 ${POSITION_SHORT_LABELS[item.position] || item.position || 'ALL'}${suffix}`;
 }
 
 function renderScheduleCardHtml(item, compact = false) {
   const info = classifyScheduleItem(item);
-  const expiredBadgeHtml = item.recruitExpired ? renderMatchStatusBadge(item.matchStatus, { recruitExpired: true }) : '';
+  const itemDisplayStatus = resolveDisplayStatus(item.matchStatus, {
+    displayStatus: item.displayStatus,
+    recruitExpired: Boolean(item.recruitExpired),
+  });
+  const showMatchSubBadge = ['RECRUIT_EXPIRED', 'IN_PROGRESS', 'AWAITING_RESULT'].includes(itemDisplayStatus);
+  const matchSubBadgeHtml = showMatchSubBadge
+    ? renderMatchStatusBadge(item.matchStatus, { displayStatus: itemDisplayStatus })
+    : '';
+  const statusLabel = getDisplayStatusLabel(item.matchStatus, {
+    displayStatus: itemDisplayStatus,
+    recruitExpired: Boolean(item.recruitExpired),
+  });
+  const omitSubtitleStatus = showMatchSubBadge || statusLabel === info.badgeText;
+  const subtitleText = formatScheduleSubtitle(item, { omitStatus: omitSubtitleStatus });
+
   const cancelPolicy = item.cancelPolicy || 'NOT_ALLOWED';
   const canCancel = item.relation === 'PARTICIPANT' && cancelPolicy !== 'NOT_ALLOWED';
   const cancelBtnHtml = canCancel
@@ -3944,12 +4049,12 @@ function renderScheduleCardHtml(item, compact = false) {
         <div class="agenda-top">
           <div class="tag-row">
             <span class="tag ${info.badgeClass}">${info.badgeText}</span>
-            ${expiredBadgeHtml}
+            ${matchSubBadgeHtml}
           </div>
           <span class="muted num" style="font-size:0.78rem;">${(item.startTime || '').slice(5, 10)} · ${(item.startTime || '').slice(11, 16)}~${(item.endTime || '').slice(11, 16)}</span>
         </div>
         <div class="agenda-title">${escapeHtml(item.title)}</div>
-        <div class="agenda-meta">${escapeHtml(formatScheduleSubtitle(item))}</div>
+        <div class="agenda-meta">${escapeHtml(subtitleText)}</div>
         <div class="agenda-meta">${escapeHtml(item.location)}${item.scoreA !== null && item.scoreA !== undefined ? ` · 최종 ${item.scoreA}:${item.scoreB}` : ''}</div>
         <div class="action-row" style="margin-top:2px;">
           ${item.canReview ? `<button class="btn btn-green btn-sm open-review-btn" data-match-id="${item.matchId}">${reviewBtnLabel}</button>` : ''}
@@ -3964,8 +4069,8 @@ function renderScheduleCardHtml(item, compact = false) {
       <div>
         <div class="action-row" style="gap:8px;margin-bottom:5px;">
           <span class="tag ${info.badgeClass}">${info.badgeText}</span>
-          ${expiredBadgeHtml}
-          <span class="muted">${escapeHtml(formatScheduleSubtitle(item))}</span>
+          ${matchSubBadgeHtml}
+          <span class="muted">${escapeHtml(subtitleText)}</span>
         </div>
         <strong>${escapeHtml(item.title)}</strong>
         <div class="muted num">${timeStr} · ${escapeHtml(item.location)}${item.scoreA !== null && item.scoreA !== undefined ? ` · 최종 ${item.scoreA}:${item.scoreB}` : ''}</div>
@@ -4481,6 +4586,18 @@ function bindEvents() {
   });
 
   document.getElementById('refreshMatchesBtn').addEventListener('click', loadAllOverview);
+  document.getElementById('togglePastMatchesBtn')?.addEventListener('click', async () => {
+    state.showPastMatches = !state.showPastMatches;
+    const btn = document.getElementById('togglePastMatchesBtn');
+    const label = document.getElementById('togglePastMatchesLabel');
+    const section = document.getElementById('pastMatchesSection');
+    btn?.setAttribute('aria-expanded', String(state.showPastMatches));
+    if (label) label.textContent = state.showPastMatches ? '지난 경기 접기' : '지난 경기 보기';
+    section?.classList.toggle('hidden', !state.showPastMatches);
+    if (state.showPastMatches) {
+      await loadPastMatches();
+    }
+  });
   document.getElementById('refreshTeamsBtn').addEventListener('click', loadTeams);
   document.getElementById('refreshScoutBtn').addEventListener('click', loadScoutView);
   document.getElementById('refreshMineBtn').addEventListener('click', loadMyParticipations);
