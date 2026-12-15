@@ -282,6 +282,12 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
               `팀 "${homeTeam.name}"은(는) 노쇼 누적(${homeTeam.noShowCount}회)으로 대결 개설이 제한되어 있습니다.`
             );
           }
+          if (homeTeam.sport !== data.sport) {
+            throw conflict(
+              'SPORT_MISMATCH',
+              `홈 팀 "${homeTeam.name}"의 종목(${SPORT_LABELS_KO[homeTeam.sport] || homeTeam.sport})과 매치 종목(${SPORT_LABELS_KO[data.sport] || data.sport})이 달라 팀 대결을 개설할 수 없습니다.`
+            );
+          }
           ensureTeamMeetsMinRoster(homeTeam, data.sport, '개설');
           const overlap = repo.findOverlappingTeamMatch(homeTeam.id, data.startTime, data.endTime);
           if (overlap) {
@@ -340,6 +346,20 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
         const data = validateMatchPayload(merged);
 
         const activeCount = repo.countActiveParticipants(matchId);
+        if (data.sport !== match.sport) {
+          if (match.matchType === 'TEAM_BATTLE') {
+            throw conflict(
+              'SPORT_CHANGE_FORBIDDEN',
+              '팀 대결 매치의 종목은 홈 팀 종목에 고정되어 있어 변경할 수 없습니다.'
+            );
+          }
+          if (activeCount > 0) {
+            throw conflict(
+              'SPORT_CHANGE_FORBIDDEN',
+              '이미 참가자나 대기자가 있는 매치는 종목을 변경할 수 없습니다.'
+            );
+          }
+        }
         if (activeCount > 0 && (data.startTime !== match.startTime || data.endTime !== match.endTime)) {
           throw conflict(
             'PARTICIPANTS_EXIST',
@@ -779,6 +799,12 @@ export function createMatchService(repo, { penaltyThreshold = config.penaltyThre
           throw forbidden(
             'TEAM_PENALTY_RESTRICTED',
             `팀 "${challengerTeam.name}"은(는) 노쇼 누적(${challengerTeam.noShowCount}회)으로 대결 신청이 제한되어 있습니다.`
+          );
+        }
+        if (challengerTeam.sport !== match.sport) {
+          throw conflict(
+            'SPORT_MISMATCH',
+            `도전 팀 "${challengerTeam.name}"의 종목(${SPORT_LABELS_KO[challengerTeam.sport] || challengerTeam.sport})과 매치 종목(${SPORT_LABELS_KO[match.sport] || match.sport})이 달라 대결을 신청할 수 없습니다.`
           );
         }
         ensureTeamMeetsMinRoster(challengerTeam, match.sport, '신청');

@@ -1462,7 +1462,7 @@ test('T25: 통합 일정 API(/api/schedule/mine) — 용병 참가·호스트 �
   }
 });
 
-test('T26: 팀 대결 종목별 최소 로스터 인원 검사 (풋살 5명·축구 9명·농구 3명·배드민턴 2명) 및 수락 시점 재검사', async () => {
+test('T26: 종목이 일치하는 팀 기준 팀 대결 최소 로스터 인원 검사 (풋살 5명·축구 9명·배드민턴 2명) 및 수락 시점 재검사', async () => {
   const ctx = await startTestServer();
   try {
     const p2 = await ctx.login('player2');
@@ -1471,7 +1471,7 @@ test('T26: 팀 대결 종목별 최소 로스터 인원 검사 (풋살 5명·축
     // 1. 1인 신생 풋살 팀 창단 -> 5명 미만이라 풋살 팀 대결 개설 & 대결 신청 모두 409 INSUFFICIENT_TEAM_MEMBERS 차단
     const newTeamRes = await ctx.req('POST', '/api/teams', {
       token: p2.accessToken,
-      body: { name: '신생 2인 팀', sport: 'FUTSAL', skillLevel: 'BEGINNER' },
+      body: { name: '신생 1인 풋살팀', sport: 'FUTSAL', skillLevel: 'BEGINNER' },
     });
     assert.equal(newTeamRes.status, 201);
     const smallTeamId = newTeamRes.data.team.id;
@@ -1500,13 +1500,25 @@ test('T26: 팀 대결 종목별 최소 로스터 인원 검사 (풋살 5명·축
     assert.equal(failChallengeFutsal.status, 409);
     assert.equal(failChallengeFutsal.data.error.code, 'INSUFFICIENT_TEAM_MEMBERS');
 
-    // 2. 축구 팀 대결은 9명 이상 필수 -> 5명짜리 팀 #1도 축구 대결 개설 시 409 INSUFFICIENT_TEAM_MEMBERS 차단!
+    // 2. 축구 팀 대결은 9명 이상 필수 -> SOCCER 팀을 새로 만들어 5명을 채워도 축구 대결 개설 시 409 INSUFFICIENT_TEAM_MEMBERS 차단!
+    const soccerTeamRes = await ctx.req('POST', '/api/teams', {
+      token: host1.accessToken,
+      body: { name: '전북대 불꽃 축구단', sport: 'SOCCER', skillLevel: 'INTERMEDIATE' },
+    });
+    assert.equal(soccerTeamRes.status, 201);
+    const soccerTeamId = soccerTeamRes.data.team.id;
+    for (const username of ['player1', 'player2', 'member1', 'member2']) {
+      const member = await ctx.login(username);
+      const joined = await ctx.req('POST', `/api/teams/${soccerTeamId}/join`, { token: member.accessToken });
+      assert.equal(joined.status, 201);
+    }
+
     const failCreateSoccer = await ctx.req('POST', '/api/matches', {
       token: host1.accessToken,
       body: {
         matchType: 'TEAM_BATTLE',
-        homeTeamId: 1,
-        title: '5명 팀의 축구 대결 시도',
+        homeTeamId: soccerTeamId,
+        title: '5명 축구팀의 축구 대결 시도',
         sport: 'SOCCER',
         location: '전북대 대운동장',
         startTime: '2026-12-27T14:00',
@@ -1518,14 +1530,20 @@ test('T26: 팀 대결 종목별 최소 로스터 인원 검사 (풋살 5명·축
     assert.equal(failCreateSoccer.status, 409);
     assert.equal(failCreateSoccer.data.error.code, 'INSUFFICIENT_TEAM_MEMBERS');
 
-    // 3. 배드민턴(최소 2명)은 팀원 1명 추가해 2명이 되면 대결 개설 성공!
+    // 3. 배드민턴(최소 2명)은 BADMINTON 팀을 새로 만들어 팀원 1명 추가해 2명이 되면 대결 개설 성공!
+    const badmintonTeamRes = await ctx.req('POST', '/api/teams', {
+      token: p2.accessToken,
+      body: { name: '덕진 셔틀콕 듀오', sport: 'BADMINTON', skillLevel: 'BEGINNER' },
+    });
+    assert.equal(badmintonTeamRes.status, 201);
+    const badmintonTeamId = badmintonTeamRes.data.team.id;
     const p3 = await ctx.login('player3');
-    await ctx.req('POST', `/api/teams/${smallTeamId}/join`, { token: p3.accessToken });
+    await ctx.req('POST', `/api/teams/${badmintonTeamId}/join`, { token: p3.accessToken });
     const okBadminton = await ctx.req('POST', '/api/matches', {
       token: p2.accessToken,
       body: {
         matchType: 'TEAM_BATTLE',
-        homeTeamId: smallTeamId,
+        homeTeamId: badmintonTeamId,
         title: '2vs2 배드민턴 팀 대결',
         sport: 'BADMINTON',
         location: '덕진 실내 배드민턴장',
@@ -1861,5 +1879,99 @@ test('T30: 홈 화면용 주간·현재 날씨 프록시(/api/weather/forecast) 
     assert.equal(rFail.data.errorReason, 'FORECAST_TIMEOUT');
   } finally {
     await ctxFail.close();
+  }
+});
+
+test('T31: 종목(sport) 일관성 — 팀 종목과 다른 대결 개설·신청 409 SPORT_MISMATCH, 참가자 있는 매치 종목 변경 409 SPORT_CHANGE_FORBIDDEN', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1'); // 팀 #1 "전북대 불꽃 FC"(FUTSAL, 5명) 팀장
+    const host2 = await ctx.login('host2');
+    const p3 = await ctx.login('player3');
+    const matchCountBefore = ctx.db.prepare('SELECT COUNT(*) AS n FROM matches').get().n;
+
+    // 1. 풋살팀(#1, 5명)으로 배드민턴 대결 개설 -> 인원(배드민턴 최소 2명)은 충분해도 409 SPORT_MISMATCH, 매치 미생성
+    const mismatchCreate = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        matchType: 'TEAM_BATTLE',
+        homeTeamId: 1,
+        title: '풋살팀의 배드민턴 대결 시도',
+        sport: 'BADMINTON',
+        location: '덕진 실내 배드민턴장',
+        startTime: '2026-12-29T19:00',
+        endTime: '2026-12-29T21:00',
+        fee: 10000,
+        maxPlayers: 4,
+      },
+    });
+    assert.equal(mismatchCreate.status, 409);
+    assert.equal(mismatchCreate.data.error.code, 'SPORT_MISMATCH');
+    assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM matches').get().n, matchCountBefore);
+
+    // 2. 1인 배드민턴 팀이 풋살 대결(매치 #5)에 신청 -> 최소 로스터 검사보다 먼저 409 SPORT_MISMATCH, 신청 미기록
+    const badmintonTeamRes = await ctx.req('POST', '/api/teams', {
+      token: p3.accessToken,
+      body: { name: '하늘 배드민턴', sport: 'BADMINTON', skillLevel: 'ADVANCED' },
+    });
+    assert.equal(badmintonTeamRes.status, 201);
+    const challengesBefore = (await ctx.req('GET', '/api/matches/5')).data.challenges.length;
+    const mismatchChallenge = await ctx.req('POST', '/api/matches/5/challenges', {
+      token: p3.accessToken,
+      body: { challengerTeamId: badmintonTeamRes.data.team.id, message: '배드민턴 팀이지만 도전합니다!' },
+    });
+    assert.equal(mismatchChallenge.status, 409);
+    assert.equal(mismatchChallenge.data.error.code, 'SPORT_MISMATCH');
+    assert.equal((await ctx.req('GET', '/api/matches/5')).data.challenges.length, challengesBefore);
+
+    // 3. 참가자(player2 확정)가 있는 용병 농구 매치(#3) 종목 변경 -> 409 SPORT_CHANGE_FORBIDDEN, DB 값 유지
+    const changeWithParticipants = await ctx.req('PATCH', '/api/matches/3', {
+      token: host2.accessToken,
+      body: { sport: 'FUTSAL' },
+    });
+    assert.equal(changeWithParticipants.status, 409);
+    assert.equal(changeWithParticipants.data.error.code, 'SPORT_CHANGE_FORBIDDEN');
+    assert.equal(ctx.db.prepare('SELECT sport FROM matches WHERE id = 3').get().sport, 'BASKETBALL');
+
+    //    같은 종목 값(소문자 포함)을 다시 보내는 것은 변경으로 보지 않음 -> 200
+    const sameSport = await ctx.req('PATCH', '/api/matches/3', {
+      token: host2.accessToken,
+      body: { sport: 'basketball', description: '종목은 그대로, 설명만 수정합니다.' },
+    });
+    assert.equal(sameSport.status, 200);
+
+    //    팀 대결 매치(#5)는 참가자가 없어도 홈 팀 종목에 고정 -> 409 SPORT_CHANGE_FORBIDDEN
+    const changeTeamBattle = await ctx.req('PATCH', '/api/matches/5', {
+      token: host1.accessToken,
+      body: { sport: 'BADMINTON' },
+    });
+    assert.equal(changeTeamBattle.status, 409);
+    assert.equal(changeTeamBattle.data.error.code, 'SPORT_CHANGE_FORBIDDEN');
+    assert.equal(ctx.db.prepare('SELECT sport FROM matches WHERE id = 5').get().sport, 'FUTSAL');
+
+    // 4. 참가자가 없는 용병 매치 종목 변경 -> 200, DB 반영
+    const freshMatch = await ctx.req('POST', '/api/matches', {
+      token: host1.accessToken,
+      body: {
+        title: '종목 변경 테스트 용병 매치',
+        sport: 'FUTSAL',
+        location: '전북대 대운동장',
+        startTime: '2026-12-30T19:00',
+        endTime: '2026-12-30T21:00',
+        fee: 5000,
+        maxPlayers: 10,
+      },
+    });
+    assert.equal(freshMatch.status, 201);
+    const freshId = freshMatch.data.match.id;
+    const changeEmpty = await ctx.req('PATCH', `/api/matches/${freshId}`, {
+      token: host1.accessToken,
+      body: { sport: 'BASKETBALL' },
+    });
+    assert.equal(changeEmpty.status, 200);
+    assert.equal(changeEmpty.data.match.sport, 'BASKETBALL');
+    assert.equal(ctx.db.prepare('SELECT sport FROM matches WHERE id = ?').get(freshId).sport, 'BASKETBALL');
+  } finally {
+    await ctx.close();
   }
 });
