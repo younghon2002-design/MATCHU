@@ -1521,6 +1521,7 @@ body.modal-open { overflow: hidden; }
   white-space: nowrap;
 }
 .tag-neutral { background: var(--surface-subtle); color: var(--ink-secondary); border: 1px solid #e2e8f0; }
+.tag-EXPIRED { background: var(--surface-subtle); color: var(--ink-secondary); border: 1px solid var(--border-strong); }
 .tag-dark { background: var(--ink); color: #ffffff; }
 .tag-green, .tag-RECRUITING, .tag-CONFIRMED, .tag-ATTENDED, .tag-ACCEPTED { background: var(--accent-soft); color: var(--accent-hover); border: 1px solid var(--accent-border); }
 .tag-amber, .tag-FULL, .tag-WAITLISTED, .tag-PENDING, .tag-TEAM_BATTLE, .tag-LATE_CANCELLED { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-border); }

@@ -125,6 +125,15 @@ function renderScoutPositionPills() {
 }
 const SKILL_LABELS = { ANY: '실력 무관', BEGINNER: '입문', INTERMEDIATE: '초중급', ADVANCED: '상급' };
 const MATCH_STATUS_LABELS = { RECRUITING: '모집 중', FULL: '정원 마감', CLOSED: '매치 확정', COMPLETED: '경기 완료', CANCELLED: '취소됨' };
+
+function renderMatchStatusBadge(status, { recruitExpired = false, dot = false } = {}) {
+  if (recruitExpired) {
+    return `<span class="tag tag-EXPIRED">모집 기간 종료</span>`;
+  }
+  const label = MATCH_STATUS_LABELS[status] || status;
+  const prefix = dot && status === 'RECRUITING' ? '● ' : '';
+  return `<span class="tag tag-${status}">${prefix}${label}</span>`;
+}
 const PART_STATUS_LABELS = { CONFIRMED: '참가 확정', WAITLISTED: '대기열', CANCELLED: '본인 취소', LATE_CANCELLED: '직전 취소', ATTENDED: '출석 완료', NO_SHOW: '노쇼', MATCH_CANCELLED: '매치 취소됨' };
 const CHALLENGE_STATUS_LABELS = { PENDING: '수락 대기', ACCEPTED: '대결 성사', REJECTED: '거절됨', WITHDRAWN: '신청 철회' };
 const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
@@ -1152,7 +1161,7 @@ function renderHeroSpotlight(allMatches) {
       <div class="spotlight-card" data-spot-id="${featured.id}">
         <div class="spotlight-head">
           <span class="spotlight-kicker">FEATURED TEAM BATTLE</span>
-          <span class="tag tag-${featured.status}">${featured.status === 'RECRUITING' ? '● ' : ''}${MATCH_STATUS_LABELS[featured.status]}</span>
+          ${renderMatchStatusBadge(featured.status, { recruitExpired: Boolean(featured.recruitExpired), dot: true })}
         </div>
         <div class="spotlight-vs">
           <div class="spot-side">
@@ -1177,7 +1186,7 @@ function renderHeroSpotlight(allMatches) {
       <div class="spotlight-card" data-spot-id="${featured.id}">
         <div class="spotlight-head">
           <span class="spotlight-kicker">Featured Match</span>
-          <span class="tag tag-${featured.status}">${MATCH_STATUS_LABELS[featured.status]}</span>
+          ${renderMatchStatusBadge(featured.status, { recruitExpired: Boolean(featured.recruitExpired) })}
         </div>
         <h3 style="margin:0;color:var(--ink);">${escapeHtml(featured.title)}</h3>
         <div class="spotlight-foot">
@@ -1392,7 +1401,7 @@ function renderMatches(matches) {
               <div class="card-cover-scrim"></div>
               <div class="cover-top">
                 <span class="cover-pill cover-pill-battle">팀 대결 · ${SPORT_LABELS[m.sport] || m.sport}</span>
-                <span class="tag tag-${m.status}">${MATCH_STATUS_LABELS[m.status]}</span>
+                ${renderMatchStatusBadge(m.status, { recruitExpired: Boolean(m.recruitExpired) })}
               </div>
               <div class="cover-vs-overlay">
                 <div class="cvs-side">
@@ -1438,7 +1447,7 @@ function renderMatches(matches) {
             <img class="card-cover-img" src="${coverSrc}" alt="${escapeHtml(m.location)}" loading="lazy" />
             <div class="card-cover-scrim"></div>
             <div class="cover-top" style="justify-content:flex-end;">
-              <span class="tag tag-${m.status}">${MATCH_STATUS_LABELS[m.status]}</span>
+              ${renderMatchStatusBadge(m.status, { recruitExpired: Boolean(m.recruitExpired) })}
             </div>
             <div class="cover-bottom-bar">
               <span class="cover-time num">${formatDateTime(m.startTime)} ~ ${m.endTime.slice(11, 16)}</span>
@@ -2129,10 +2138,11 @@ function renderMatchDetail(data) {
   const matchStarted = Boolean(timeRules.started);
   const attendanceOpen = Boolean(timeRules.attendanceOpen);
   const noShowOpen = Boolean(timeRules.noShowOpen);
+  const recruitExpired = Boolean(timeRules.recruitExpired);
 
   document.getElementById('detailBadges').innerHTML = `
     <span class="tag ${isBattle ? 'tag-dark' : 'tag-MERCENARY'}">${isBattle ? '팀 대결' : '용병 매치'}</span>
-    <span class="tag tag-${match.status}">${MATCH_STATUS_LABELS[match.status]}</span>
+    ${renderMatchStatusBadge(match.status, { recruitExpired })}
   `;
   document.getElementById('detailTitle').textContent = match.title;
 
@@ -2187,9 +2197,9 @@ function renderMatchDetail(data) {
                       .join('')}
                   </select>
                   <div class="action-row">
-                    <input name="message" class="input" style="flex:1; min-width:240px;" required minlength="5" maxlength="200" placeholder="홈 팀에게 전할 출사표 메시지를 입력하세요 (5~200자)" ${matchStarted ? 'disabled' : ''} />
-                    <button type="submit" class="btn btn-dark" ${matchStarted ? 'disabled' : ''}>대결 신청 보내기</button>
-                    ${matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}
+                    <input name="message" class="input" style="flex:1; min-width:240px;" required minlength="5" maxlength="200" placeholder="홈 팀에게 전할 출사표 메시지를 입력하세요 (5~200자)" ${matchStarted || recruitExpired ? 'disabled' : ''} />
+                    <button type="submit" class="btn btn-dark" ${matchStarted || recruitExpired ? 'disabled' : ''}>대결 신청 보내기</button>
+                    ${recruitExpired ? `<span class="muted lock-reason">모집 기간이 끝난 경기예요</span>` : matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}
                   </div>
                 </form>`
           }
@@ -2198,9 +2208,13 @@ function renderMatchDetail(data) {
 
     let battleHostHtml = '';
     if (isHostOrAdmin) {
+      const hostExpiredNoticeHtml = recruitExpired
+        ? `<p class="lock-notice" style="margin:0 0 12px;">모집 기간이 끝났어요. 모집 확정 후 출석을 처리하거나, 매치를 취소할 수 있어요.</p>`
+        : '';
       battleHostHtml = `
         <div class="detail-panel">
           <h4>홈 팀장 · 관리자 매치 운영</h4>
+          ${hostExpiredNoticeHtml}
           <div id="hostActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           ${
             match.status === 'CLOSED'
@@ -2255,9 +2269,9 @@ function renderMatchDetail(data) {
                       ? `<div class="action-row">
                           ${
                             canAcceptReject
-                              ? `<button class="btn btn-green btn-sm accept-ch-btn" data-ch-id="${c.id}" ${matchStarted ? 'disabled' : ''}>대결 수락 (타 신청 자동 거절)</button>
+                              ? `<button class="btn btn-green btn-sm accept-ch-btn" data-ch-id="${c.id}" ${matchStarted || recruitExpired ? 'disabled' : ''}>대결 수락 (타 신청 자동 거절)</button>
                                  <button class="btn btn-danger btn-sm reject-ch-btn" data-ch-id="${c.id}" data-team-name="${escapeHtml(c.challengerTeamName)}">거절</button>
-                                 ${matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}`
+                                 ${recruitExpired ? `<span class="muted lock-reason">모집 기간이 끝난 경기예요</span>` : matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}`
                               : ''
                           }
                           ${canWithdraw ? `<button class="btn btn-outline btn-sm withdraw-ch-btn" data-ch-id="${c.id}">신청 철회</button>` : ''}
@@ -2280,6 +2294,7 @@ function renderMatchDetail(data) {
       playerSectionHtml = `
         <div class="detail-panel">
           <h4>용병 참가 신청</h4>
+          ${recruitExpired ? `<p class="lock-notice" style="margin:0 0 12px;">모집 기간이 끝난 경기예요</p>` : ''}
           <p class="subtext" style="margin:0 0 12px;">용병으로 참가하려면 먼저 로그인해주세요.</p>
           <button class="btn btn-dark btn-sm" id="detailLoginBtn">로그인하기</button>
         </div>`;
@@ -2314,16 +2329,19 @@ function renderMatchDetail(data) {
         if (blockedReason) cancelControlHtml = `<span class="muted cancel-policy-note">${blockedReason}</span>`;
       }
 
-      const joinDisabled = !isOpenForJoin || matchStarted;
-      const joinBlockedReason = matchStarted
-        ? '이미 시작된 경기예요'
-        : !isOpenForJoin
-          ? `${MATCH_STATUS_LABELS[match.status] || match.status} 상태라 신청할 수 없어요`
-          : '';
+      const joinDisabled = !isOpenForJoin || matchStarted || recruitExpired;
+      const joinBlockedReason = recruitExpired
+        ? '모집 기간이 끝난 경기예요'
+        : matchStarted
+          ? '이미 시작된 경기예요'
+          : !isOpenForJoin
+            ? `${MATCH_STATUS_LABELS[match.status] || match.status} 상태라 신청할 수 없어요`
+            : '';
 
       playerSectionHtml = `
         <div class="detail-panel">
           <h4>내 참가 신청 · 초대 코드 합류</h4>
+          ${myParticipation && recruitExpired ? `<p class="lock-notice" style="margin:0 0 10px;">모집 기간이 끝난 경기예요</p>` : ''}
           <div id="detailActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           ${
             myParticipation
@@ -2373,9 +2391,13 @@ function renderMatchDetail(data) {
 
     let hostSectionHtml = '';
     if (isHostOrAdmin) {
+      const hostExpiredNoticeHtml = recruitExpired
+        ? `<p class="lock-notice" style="margin:0 0 12px;">모집 기간이 끝났어요. 모집 확정 후 출석을 처리하거나, 매치를 취소할 수 있어요.</p>`
+        : '';
       hostSectionHtml = `
         <div class="detail-panel">
           <h4>호스트 · 관리자 운영</h4>
+          ${hostExpiredNoticeHtml}
           <div id="hostActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           <div class="action-row" style="margin-bottom:12px;">
             ${['RECRUITING', 'FULL', 'CLOSED'].includes(match.status) ? `<button class="btn btn-outline btn-sm" id="assignTeamsBtn">포지션 균형 A/B 팀 배정</button>` : ''}
@@ -3219,7 +3241,7 @@ async function openTeamDetailModal(teamId) {
                 </div>
                 <div class="action-row" style="gap:6px;">
                   ${m.scoreA !== null && m.scoreB !== null ? `<strong class="num">${m.scoreA} : ${m.scoreB}</strong>` : ''}
-                  <span class="tag tag-${m.status}">${MATCH_STATUS_LABELS[m.status] || m.status}</span>
+                  ${renderMatchStatusBadge(m.status, { recruitExpired: Boolean(m.recruitExpired) })}
                 </div>
               </button>`
             )
@@ -3638,7 +3660,7 @@ function openScoutModal(profile) {
   document.getElementById('scoutOfferError').classList.add('hidden');
 
   const myOpenMatches = state.allMatches.filter(
-    (m) => m.matchType === 'MERCENARY' && m.status === 'RECRUITING' && (state.user.role === 'ADMIN' || m.hostId === state.user.id)
+    (m) => m.matchType === 'MERCENARY' && m.status === 'RECRUITING' && !m.recruitExpired && (state.user.role === 'ADMIN' || m.hostId === state.user.id)
   );
   const myCapTeams = getCaptainTeams();
 
@@ -3893,19 +3915,21 @@ function pickInitialCalendarMonth(items) {
 
 function formatScheduleSubtitle(item) {
   const sport = SPORT_LABELS[item.sport] || item.sport;
+  const statusText = item.recruitExpired ? '모집 기간 종료' : (MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus);
   if (item.relation === 'HOST') {
     const extra = item.matchType === 'TEAM_BATTLE' ? '홈 팀 대결 운영' : `확정 ${item.confirmedCount ?? 0}/${item.maxPlayers ?? '-'}명`;
-    return `${sport} · ${extra} · ${MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus}`;
+    return `${sport} · ${extra} · ${statusText}`;
   }
   if (item.relation === 'TEAM_BATTLE') {
-    return `${sport} · ${item.teamRoleLabel || '팀 대결'} · ${MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus}`;
+    return `${sport} · ${item.teamRoleLabel || '팀 대결'} · ${statusText}`;
   }
   const teamTxt = item.team ? ` · ${item.team === 'A' ? 'RED 팀' : 'BLUE 팀'}` : '';
-  return `${sport}${teamTxt} · 포지션 ${POSITION_SHORT_LABELS[item.position] || item.position || 'ALL'} · ${MATCH_STATUS_LABELS[item.matchStatus] || item.matchStatus}`;
+  return `${sport}${teamTxt} · 포지션 ${POSITION_SHORT_LABELS[item.position] || item.position || 'ALL'} · ${statusText}`;
 }
 
 function renderScheduleCardHtml(item, compact = false) {
   const info = classifyScheduleItem(item);
+  const expiredBadgeHtml = item.recruitExpired ? renderMatchStatusBadge(item.matchStatus, { recruitExpired: true }) : '';
   const cancelPolicy = item.cancelPolicy || 'NOT_ALLOWED';
   const canCancel = item.relation === 'PARTICIPANT' && cancelPolicy !== 'NOT_ALLOWED';
   const cancelBtnHtml = canCancel
@@ -3918,7 +3942,10 @@ function renderScheduleCardHtml(item, compact = false) {
     return `
       <div class="agenda-item">
         <div class="agenda-top">
-          <span class="tag ${info.badgeClass}">${info.badgeText}</span>
+          <div class="tag-row">
+            <span class="tag ${info.badgeClass}">${info.badgeText}</span>
+            ${expiredBadgeHtml}
+          </div>
           <span class="muted num" style="font-size:0.78rem;">${(item.startTime || '').slice(5, 10)} · ${(item.startTime || '').slice(11, 16)}~${(item.endTime || '').slice(11, 16)}</span>
         </div>
         <div class="agenda-title">${escapeHtml(item.title)}</div>
@@ -3937,6 +3964,7 @@ function renderScheduleCardHtml(item, compact = false) {
       <div>
         <div class="action-row" style="gap:8px;margin-bottom:5px;">
           <span class="tag ${info.badgeClass}">${info.badgeText}</span>
+          ${expiredBadgeHtml}
           <span class="muted">${escapeHtml(formatScheduleSubtitle(item))}</span>
         </div>
         <strong>${escapeHtml(item.title)}</strong>
