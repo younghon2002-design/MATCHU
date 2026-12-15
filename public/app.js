@@ -226,6 +226,7 @@ const state = {
   heroManuallyToggled: false,
   highlightTeamId: null,
   pendingAuthAction: null,
+  pendingInviteMatchId: null,
   pendingInvitePartyCode: '',
 };
 
@@ -4603,6 +4604,11 @@ function bindEvents() {
       } else {
         if (state.view === 'scout') await loadScoutView();
         if (state.view === 'teams') await loadTeams();
+        if (state.pendingInviteMatchId) {
+          const reopenId = state.pendingInviteMatchId;
+          state.pendingInviteMatchId = null;
+          await openMatchDetail(reopenId);
+        }
       }
     } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
   });
@@ -4625,6 +4631,11 @@ function bindEvents() {
       await loadAllOverview();
       if (state.view === 'scout') await loadScoutView();
       if (state.view === 'teams') await loadTeams();
+      if (state.pendingInviteMatchId) {
+        const reopenId = state.pendingInviteMatchId;
+        state.pendingInviteMatchId = null;
+        await openMatchDetail(reopenId);
+      }
     } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
   });
 
@@ -4654,7 +4665,9 @@ async function init() {
   const partyParam = params.get('party');
   if (partyParam) state.pendingInvitePartyCode = partyParam.trim().toUpperCase();
   if (matchParam && /^\d+$/.test(matchParam)) {
-    await openMatchDetail(Number(matchParam));
+    const matchId = Number(matchParam);
+    state.pendingInviteMatchId = matchId;
+    await openMatchDetail(matchId);
   }
 }
 
