@@ -388,7 +388,7 @@ export function createMatchService(
         ensureHostOrAdmin(actor, match);
 
         if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
-          throw conflict('INVALID_STATE', '모집 중(RECRUITING) 또는 정원 마감(FULL) 상태에서만 매치를 수정할 수 있습니다.');
+          throw conflict('INVALID_STATE', '모집 중 또는 정원 마감 상태에서만 매치를 수정할 수 있습니다.');
         }
         const nowMs = nowFn().getTime();
         if (getMatchTimeRules(match, nowMs).started) {
@@ -960,7 +960,7 @@ export function createMatchService(
           throw forbidden('FORBIDDEN', '신청 팀의 팀장만 대결 신청을 철회할 수 있습니다.');
         }
         if (challenge.status !== 'PENDING') {
-          throw conflict('INVALID_STATE', '대기(PENDING) 상태의 대결 신청만 철회할 수 있습니다.');
+          throw conflict('INVALID_STATE', '수락 대기 중인 대결 신청만 철회할 수 있습니다.');
         }
 
         const updated = repo.updateChallengeStatus(challengeId, 'WITHDRAWN', '도전 팀장 직접 철회');
@@ -1105,10 +1105,10 @@ export function createMatchService(
         ensureHostOrAdmin(actor, match);
 
         if (match.matchType === 'TEAM_BATTLE') {
-          throw conflict('INVALID_STATE', '팀 대결 매치는 상대 팀의 대결 신청을 수락하면 자동으로 확정(CLOSED)됩니다.');
+          throw conflict('INVALID_STATE', '팀 대결 매치는 상대 팀의 대결 신청을 수락하면 매치가 자동으로 확정됩니다.');
         }
         if (match.status !== 'RECRUITING' && match.status !== 'FULL') {
-          throw conflict('INVALID_STATE', '모집 중(RECRUITING) 또는 정원 마감(FULL) 상태에서만 모집 확정이 가능합니다.');
+          throw conflict('INVALID_STATE', '모집 중 또는 정원 마감 상태에서만 모집을 확정할 수 있습니다.');
         }
         if (match.confirmedCount < 1) {
           throw conflict('NO_PARTICIPANTS', '확정 참가자가 1명 이상 있어야 모집을 확정할 수 있습니다.');
@@ -1142,10 +1142,10 @@ export function createMatchService(
         ensureHostOrAdmin(actor, match);
 
         if (match.status !== 'CLOSED') {
-          throw conflict('INVALID_STATE', '모집 확정(CLOSED) 상태의 매치에서만 출석·노쇼를 기록할 수 있습니다.');
+          throw conflict('INVALID_STATE', '모집이 확정된 매치에서만 출석·노쇼를 기록할 수 있습니다.');
         }
         if (participation.status !== 'CONFIRMED') {
-          throw conflict('INVALID_STATE', '확정(CONFIRMED) 상태의 참가자만 출석·노쇼 처리할 수 있습니다.');
+          throw conflict('INVALID_STATE', '참가 확정 상태인 참가자만 출석·노쇼를 처리할 수 있습니다.');
         }
         const timeRules = getMatchTimeRules(match, nowFn().getTime());
         if (attendanceStatus === 'ATTENDED' && !timeRules.attendanceOpen) {
@@ -1206,7 +1206,7 @@ export function createMatchService(
         ensureHostOrAdmin(actor, match);
 
         if (match.status !== 'CLOSED') {
-          throw conflict('INVALID_STATE', '모집 확정(CLOSED) 상태의 매치만 완료 처리할 수 있습니다.');
+          throw conflict('INVALID_STATE', '모집이 확정된 매치만 완료 처리할 수 있습니다.');
         }
         if (!getMatchTimeRules(match, nowFn().getTime()).started) {
           throw conflict('MATCH_NOT_STARTED', '경기 시작 시각 이후에만 결과를 입력하고 완료 처리할 수 있습니다.');
@@ -1445,7 +1445,7 @@ export function createMatchService(
       return withTransaction(() => {
         const freshUser = repo.getUserById(actor.id);
         if (status === 'OPEN' && freshUser.penaltyActive) {
-          throw forbidden('PENALTY_RESTRICTED', '노쇼 페널티 제한 상태에서는 용병 이력서를 공개(OPEN)할 수 없습니다.');
+          throw forbidden('PENALTY_RESTRICTED', '노쇼 페널티 제한 상태에서는 용병 이력서를 공개할 수 없습니다.');
         }
 
         const before = repo.getProfileByUserId(actor.id);
@@ -1483,7 +1483,7 @@ export function createMatchService(
 
         const freshUser = repo.getUserById(actor.id);
         if (cleanStatus === 'OPEN' && freshUser.penaltyActive) {
-          throw forbidden('PENALTY_RESTRICTED', '노쇼 페널티 제한 상태에서는 이력서를 다시 공개(OPEN)할 수 없습니다.');
+          throw forbidden('PENALTY_RESTRICTED', '노쇼 페널티 제한 상태에서는 이력서를 다시 공개할 수 없습니다.');
         }
 
         const updated = repo.updateProfileStatus(actor.id, cleanStatus);
@@ -1514,7 +1514,7 @@ export function createMatchService(
           throw forbidden('SELF_SCOUT_FORBIDDEN', '본인의 용병 이력서에는 스카우트 제안을 보낼 수 없습니다.');
         }
         if (profile.status !== 'OPEN') {
-          throw conflict('PROFILE_PAUSED', '현재 스카우트를 일시중지(PAUSED)한 선수입니다.');
+          throw conflict('PROFILE_PAUSED', '현재 스카우트를 일시중지한 선수입니다.');
         }
 
         const targetUser = repo.getUserById(profile.userId);
@@ -1539,7 +1539,7 @@ export function createMatchService(
             throw forbidden('FORBIDDEN', '해당 매치의 담당 호스트만 용병 초대를 보낼 수 있습니다.');
           }
           if (match.status !== 'RECRUITING') {
-            throw conflict('INVALID_STATE', '빈자리가 있는 모집 중(RECRUITING) 매치로만 초대할 수 있습니다.');
+            throw conflict('INVALID_STATE', '빈자리가 있는 모집 중 매치로만 초대할 수 있습니다.');
           }
           if (getMatchTimeRules(match, nowFn().getTime()).started) {
             throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치로는 용병 초대를 보낼 수 없습니다.');
@@ -1734,7 +1734,7 @@ export function createMatchService(
           throw forbidden('FORBIDDEN', '제안을 보낸 본인만 철회할 수 있습니다.');
         }
         if (offer.status !== 'PENDING') {
-          throw conflict('INVALID_STATE', '대기(PENDING) 중인 제안만 철회할 수 있습니다.');
+          throw conflict('INVALID_STATE', '응답 대기 중인 제안만 철회할 수 있습니다.');
         }
 
         const cancelled = repo.updateScoutOfferStatus(offer.id, 'CANCELLED');
@@ -1816,7 +1816,7 @@ export function createMatchService(
         const match = repo.getMatchById(matchId);
         if (!match) throw notFound('매치');
         if (match.status !== 'COMPLETED') {
-          throw conflict('INVALID_STATE', '경기가 완료된(COMPLETED) 매치에서만 선수 평가를 남길 수 있습니다.');
+          throw conflict('INVALID_STATE', '경기가 완료된 매치에서만 선수 평가를 남길 수 있습니다.');
         }
 
         if (match.matchType === 'TEAM_BATTLE') {
@@ -1838,12 +1838,12 @@ export function createMatchService(
           const isHost = match.hostId === actor.id;
           const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
           if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
-            throw forbidden('NOT_ELIGIBLE_REVIEWER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 평가할 수 있습니다.');
+            throw forbidden('NOT_ELIGIBLE_REVIEWER', '해당 매치에 실제 출석한 참가자 또는 호스트만 평가할 수 있습니다.');
           }
 
           const revieweeParticipation = repo.findParticipationByMatchAndUser(matchId, revieweeId);
           if (!revieweeParticipation || revieweeParticipation.status !== 'ATTENDED') {
-            throw conflict('REVIEWEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 평가 대상으로 선택할 수 있습니다.');
+            throw conflict('REVIEWEE_NOT_ATTENDED', '출석이 확인된 참가자만 평가 대상으로 선택할 수 있습니다.');
           }
         }
 
@@ -1898,7 +1898,7 @@ export function createMatchService(
         const match = repo.getMatchById(matchId);
         if (!match) throw notFound('매치');
         if (match.status !== 'COMPLETED') {
-          throw conflict('INVALID_STATE', '경기가 완료된(COMPLETED) 매치에서만 POM 투표를 할 수 있습니다.');
+          throw conflict('INVALID_STATE', '경기가 완료된 매치에서만 POM 투표를 할 수 있습니다.');
         }
 
         if (match.matchType === 'TEAM_BATTLE') {
@@ -1920,12 +1920,12 @@ export function createMatchService(
           const isHost = match.hostId === actor.id;
           const actorParticipation = repo.findParticipationByMatchAndUser(matchId, actor.id);
           if (!isHost && (!actorParticipation || actorParticipation.status !== 'ATTENDED')) {
-            throw forbidden('NOT_ELIGIBLE_VOTER', '해당 매치에 실제 출석(ATTENDED)한 참가자 또는 호스트만 POM 투표에 참여할 수 있습니다.');
+            throw forbidden('NOT_ELIGIBLE_VOTER', '해당 매치에 실제 출석한 참가자 또는 호스트만 POM 투표에 참여할 수 있습니다.');
           }
 
           const nomineeParticipation = repo.findParticipationByMatchAndUser(matchId, nomineeId);
           if (!nomineeParticipation || nomineeParticipation.status !== 'ATTENDED') {
-            throw conflict('NOMINEE_NOT_ATTENDED', '실제 출석(ATTENDED) 확인된 참가자만 POM 후보로 투표할 수 있습니다.');
+            throw conflict('NOMINEE_NOT_ATTENDED', '출석이 확인된 참가자만 POM 후보로 투표할 수 있습니다.');
           }
         }
 

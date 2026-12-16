@@ -269,12 +269,12 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
     `);
 
     const demoUsers = [
-      ['host1', '김민수 (호스트)', 'HOST', 'MF', 0, 0, 38.2, seedPasswords.user],
-      ['host2', '박지훈 (호스트)', 'HOST', 'DF', 0, 0, 37.6, seedPasswords.user],
-      ['player1', '이서연', 'PLAYER', 'FW', 0, 0, 38.9, seedPasswords.user],
-      ['player2', '정우성', 'PLAYER', 'MF', 0, 0, 37.8, seedPasswords.user],
+      ['host1', '김민수', 'HOST', 'ALA', 0, 0, 38.2, seedPasswords.user],
+      ['host2', '박지훈', 'HOST', 'FIXO', 0, 0, 37.6, seedPasswords.user],
+      ['player1', '이서연', 'PLAYER', 'PIVO', 0, 0, 38.9, seedPasswords.user],
+      ['player2', '정우성', 'PLAYER', 'ALA', 0, 0, 37.8, seedPasswords.user],
       ['player3', '최하늘', 'PLAYER', 'GK', 1, 0, 35.1, seedPasswords.user],
-      ['player4', '강도윤 (페널티)', 'PLAYER', 'DF', 2, 1, 30.5, seedPasswords.user],
+      ['player4', '강도윤', 'PLAYER', 'FIXO', 2, 1, 30.5, seedPasswords.user],
       ['admin1', '운영관리자', 'ADMIN', 'ALL', 0, 0, 36.5, seedPasswords.admin],
       // 5vs5 팀 대결 시연용 풀 스쿼드 팀원 시드 (각 팀 5명 충족)
       ['member1', '박현우', 'PLAYER', 'FIXO', 0, 0, 37.4, seedPasswords.user],
@@ -285,6 +285,9 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       ['member6', '장서준', 'PLAYER', 'PIVO', 0, 0, 37.9, seedPasswords.user],
       ['member7', '임도현', 'PLAYER', 'FIXO', 0, 0, 37.3, seedPasswords.user],
       ['member8', '오채원', 'PLAYER', 'GK', 0, 0, 38.4, seedPasswords.user],
+      // 팀 #1 전용 팀원 (player1·player2는 팀 #3 소속이라 팀 #1과 겹치지 않게 분리)
+      ['member9', '문지환', 'PLAYER', 'PIVO', 0, 0, 37.7, seedPasswords.user],
+      ['member10', '배유진', 'PLAYER', 'ALA', 0, 0, 37.6, seedPasswords.user],
     ];
 
     const userIds = {};
@@ -309,8 +312,8 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       userIds.host1, 4, 1, 1, 0, 0
     ).lastInsertRowid);
     insertMember.run(t1, userIds.host1, 'CAPTAIN');
-    insertMember.run(t1, userIds.player1, 'MEMBER');
-    insertMember.run(t1, userIds.player2, 'MEMBER');
+    insertMember.run(t1, userIds.member9, 'MEMBER');
+    insertMember.run(t1, userIds.member10, 'MEMBER');
     insertMember.run(t1, userIds.member1, 'MEMBER');
     insertMember.run(t1, userIds.member2, 'MEMBER');
 
@@ -337,8 +340,8 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
     insertMember.run(t3, userIds.member8, 'MEMBER');
 
     const t4 = Number(insertTeam.run(
-      '고스트 일레븐 (페널티)', 'FUTSAL', 'BEGINNER', '#f59e0b',
-      '무단 불참 2회 누적으로 대결 신청이 제한된 테스트용 팀입니다.',
+      '고스트 일레븐', 'FUTSAL', 'BEGINNER', '#f59e0b',
+      '전북대 근처에서 가볍게 모여 뛰는 입문자 풋살팀입니다.',
       userIds.player4, 0, 0, 2, 2, 1
     ).lastInsertRowid);
     insertMember.run(t4, userIds.player4, 'CAPTAIN');
@@ -363,23 +366,29 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       INSERT INTO match_audit_logs (match_id, participation_id, target_user_id, target_team_id, actor_id, action, from_status, to_status, reason, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    // 시드 신청과 서비스가 남기는 JOIN_CONFIRMED 감사 로그 (수행자는 참가자 본인, 시각은 신청 시각)
+    const insertConfirmedJoin = (matchId, username, position, team, status, at) => {
+      const participationId = Number(insertParticipation.run(matchId, userIds[username], position, team, status, at).lastInsertRowid);
+      insertLog.run(matchId, participationId, userIds[username], null, userIds[username], 'JOIN_CONFIRMED', null, 'CONFIRMED', null, at);
+      return participationId;
+    };
 
     // 매치 배치 (기준일 대비): 과거 #7 -3일 · #6 -2일 · #4 -1일 / 가까운 미래 #8 +2 · #10 +4 · #11 +7 · #12 +10일 (홈 날씨 예보 16일 범위)
     // 핵심 시연 #3 +33 · #1·#2 +35 · #5 +38일, 먼 미래 #9 +50 · #13 +58일 (채점이 1~2달 늦어져도 미래로 남는다)
     // 신청·대결 신청 기록 시각은 원래 순서를 유지한다 (대기열 순서는 created_at ASC).
 
-    // 1. 용병 매치 (FULL) + 대기자 1명 (취소 → FIFO 자동 승급 시연) — 기준 +35일
+    // 1. 용병 매치 (FULL) + 대기자 1명 (취소 → 신청 순(페널티 대기자 제외) 자동 승급 시연) — 기준 +35일
     const m1 = Number(insertMatch.run(
       userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
-      '전북대 대운동장 5vs5 야간 풋살',
+      '전북대 대운동장 야간 풋살 용병 2명 급구',
       'FUTSAL',
       '전북대 대운동장 인조잔디 A구장',
-      '초중급 환영! 풋살화 필수 착용, 조끼와 공은 호스트가 준비합니다.',
+      '5vs5 경기에 팀마다 1자리씩 비어서 용병 2명 구합니다. 초중급 환영! 풋살화 필수, 조끼와 공은 호스트가 준비합니다.',
       kstAt(35, '19:00'),
       kstAt(35, '21:00'),
       5000, 2, 2, 'FULL', recordAt(-10, '18:00')
     ).lastInsertRowid);
-    insertLog.run(m1, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-10, '18:00'));
+    insertLog.run(m1, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-10, '18:00'));
 
     const p1 = Number(insertParticipation.run(m1, userIds.player1, 'PIVO', 'A', 'CONFIRMED', recordAt(-10, '19:00')).lastInsertRowid);
     insertLog.run(m1, p1, userIds.player1, null, userIds.player1, 'JOIN_CONFIRMED', null, 'CONFIRMED', null, recordAt(-10, '19:00'));
@@ -393,15 +402,15 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
     // 2. m1과 같은 날 시간이 겹치는 용병 매치 (TIME_CONFLICT 시연) — 기준 +35일
     const m2 = Number(insertMatch.run(
       userIds.host2, 'MERCENARY', 'ANY', null, null,
-      '덕진공원 실내 풋살파크 6vs6 매치',
+      '덕진 풋살파크 실내 용병 4명 모집',
       'FUTSAL',
       '덕진 풋살파크 실내 2구장',
-      '매너 게임 지향! 비가 와도 진행하는 실내 구장입니다.',
+      '6vs6 경기에 팀마다 2자리씩 비어서 용병 4명 모집합니다. 매너 게임 지향! 비가 와도 진행하는 실내 구장입니다.',
       kstAt(35, '20:00'),
       kstAt(35, '22:00'),
       8000, 4, 0, 'RECRUITING', recordAt(-10, '18:20')
     ).lastInsertRowid);
-    insertLog.run(m2, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-10, '18:20'));
+    insertLog.run(m2, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-10, '18:20'));
 
     // 3. 모집 중 용병 농구 매치 — 기준 +33일
     const m3 = Number(insertMatch.run(
@@ -414,7 +423,7 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(33, '12:00'),
       3000, 6, 1, 'RECRUITING', recordAt(-10, '18:40')
     ).lastInsertRowid);
-    insertLog.run(m3, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-10, '18:40'));
+    insertLog.run(m3, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-10, '18:40'));
 
     const p4 = Number(insertParticipation.run(m3, userIds.player2, 'PG', 'A', 'CONFIRMED', recordAt(-10, '20:00')).lastInsertRowid);
     insertLog.run(m3, p4, userIds.player2, null, userIds.player2, 'JOIN_CONFIRMED', null, 'CONFIRMED', null, recordAt(-10, '20:00'));
@@ -430,19 +439,19 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(-1, '21:00'),
       4000, 4, 2, 'CLOSED', recordAt(-11, '22:00')
     ).lastInsertRowid);
-    insertLog.run(m4, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-11, '22:00'));
+    insertLog.run(m4, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-11, '22:00'));
 
     const p5 = Number(insertParticipation.run(m4, userIds.player1, 'FRONT', 'A', 'CONFIRMED', recordAt(-11, '23:00')).lastInsertRowid);
     insertLog.run(m4, p5, userIds.player1, null, userIds.player1, 'JOIN_CONFIRMED', null, 'CONFIRMED', null, recordAt(-11, '23:00'));
 
     const p6 = Number(insertParticipation.run(m4, userIds.player3, 'BACK', 'B', 'CONFIRMED', recordAt(-11, '23:30')).lastInsertRowid);
     insertLog.run(m4, p6, userIds.player3, null, userIds.player3, 'JOIN_CONFIRMED', null, 'CONFIRMED', null, recordAt(-11, '23:30'));
-    insertLog.run(m4, null, null, null, userIds.host1, 'CLOSE_MATCH', 'RECRUITING', 'CLOSED', '경기 시작 전 모집 마감 확정', recordAt(-1, '12:00'));
+    insertLog.run(m4, null, null, null, userIds.host1, 'CLOSE_MATCH', 'RECRUITING', 'CLOSED', null, recordAt(-1, '12:00'));
 
     // 5. 팀 대결 매치 (RECRUITING) — 도전 팀 2개(덕진 유나이티드, 캠퍼스 스트라이커즈) 대기 중! — 기준 +38일
     const m5 = Number(insertMatch.run(
       userIds.host1, 'TEAM_BATTLE', 'INTERMEDIATE', t1, null,
-      '[팀 대결] 전북대 불꽃 FC 5vs5 친선전 도전자 모집',
+      '전북대 불꽃 FC 5vs5 친선전 상대 팀 모집',
       'FUTSAL',
       '전주 혁신도시 풋살아레나 1구장',
       '매너 좋은 5vs5 팀 대결 상대 찾습니다! 구장비 반반(팀당 25,000원), 유니폼 RED 착용합니다.',
@@ -450,39 +459,31 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(38, '21:00'),
       25000, 10, 0, 'RECRUITING', recordAt(-10, '20:30')
     ).lastInsertRowid);
-    insertLog.run(m5, null, null, t1, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 상대 모집 개설', recordAt(-10, '20:30'));
+    insertLog.run(m5, null, null, t1, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-10, '20:30'));
 
-    insertChallenge.run(
-      m5, t2, userIds.host2,
-      '덕진 유나이티드입니다! 5명 전원 참석 가능하며 깔끔한 매너 경기 자신 있습니다.',
-      'PENDING', recordAt(-10, '21:00')
-    );
-    insertLog.run(m5, null, null, t2, userIds.host2, 'SEND_CHALLENGE', null, 'PENDING', '덕진 유나이티드 대결 신청', recordAt(-10, '21:00'));
+    const m5ChallengeT2 = '덕진 유나이티드입니다! 5명 전원 참석 가능하며 깔끔한 매너 경기 자신 있습니다.';
+    insertChallenge.run(m5, t2, userIds.host2, m5ChallengeT2, 'PENDING', recordAt(-10, '21:00'));
+    insertLog.run(m5, null, null, t2, userIds.host2, 'SEND_CHALLENGE', null, 'PENDING', m5ChallengeT2, recordAt(-10, '21:00'));
 
-    insertChallenge.run(
-      m5, t3, userIds.player1,
-      '캠퍼스 스트라이커즈 도전합니다! 초중급이지만 열정 가득하게 뛰겠습니다.',
-      'PENDING', recordAt(-10, '21:15')
-    );
-    insertLog.run(m5, null, null, t3, userIds.player1, 'SEND_CHALLENGE', null, 'PENDING', '캠퍼스 스트라이커즈 대결 신청', recordAt(-10, '21:15'));
+    const m5ChallengeT3 = '캠퍼스 스트라이커즈 도전합니다! 입문 팀이지만 열정 가득하게 뛰겠습니다.';
+    insertChallenge.run(m5, t3, userIds.player1, m5ChallengeT3, 'PENDING', recordAt(-10, '21:15'));
+    insertLog.run(m5, null, null, t3, userIds.player1, 'SEND_CHALLENGE', null, 'PENDING', m5ChallengeT3, recordAt(-10, '21:15'));
 
     // 6. 팀 대결 매치 (CLOSED, 대결 성사 완료) — 스코어 입력 & 전적 반영 시연용! — 기준 -2일 (#5보다 이전)
     const m6 = Number(insertMatch.run(
       userIds.host2, 'TEAM_BATTLE', 'INTERMEDIATE', t2, t3,
-      '[대결 성사] 덕진 유나이티드 vs 캠퍼스 스트라이커즈',
+      '덕진 유나이티드 실내 5vs5 친선전',
       'FUTSAL',
       '덕진 풋살파크 실내 1구장',
-      '수락 완료된 팀 대결입니다. 경기 종료 후 호스트가 최종 스코어를 입력하면 양 팀 전적에 자동 반영됩니다.',
+      '실내 1구장에서 5vs5 친선 대결할 팀 찾습니다. 구장비는 팀당 20,000원, 깔끔한 매너 경기 부탁드립니다.',
       kstAt(-2, '20:00'),
       kstAt(-2, '22:00'),
       20000, 10, 0, 'CLOSED', recordAt(-10, '21:30')
     ).lastInsertRowid);
-    insertLog.run(m6, null, null, t2, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 매치 개설', recordAt(-10, '21:30'));
-    insertChallenge.run(
-      m6, t3, userIds.player1,
-      '실내 구장 친선전 신청합니다!',
-      'ACCEPTED', recordAt(-10, '22:00')
-    );
+    insertLog.run(m6, null, null, t2, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-10, '21:30'));
+    const m6ChallengeT3 = '실내 구장 친선전 신청합니다!';
+    insertChallenge.run(m6, t3, userIds.player1, m6ChallengeT3, 'ACCEPTED', recordAt(-10, '22:00'));
+    insertLog.run(m6, null, null, t3, userIds.player1, 'SEND_CHALLENGE', null, 'PENDING', m6ChallengeT3, recordAt(-10, '22:00'));
     insertLog.run(m6, null, null, t3, userIds.host2, 'ACCEPT_CHALLENGE', 'RECRUITING', 'CLOSED', '캠퍼스 스트라이커즈 대결 수락', recordAt(-9, '12:00'));
 
     // FA 용병 이력서 시드 데이터 3건 + 초기 스카우트 제안 1건
@@ -516,12 +517,9 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       'OPEN'
     );
 
-    insertOffer.run(
-      prof1, userIds.player1, userIds.host2, 'TEAM_INVITE', null, t2,
-      '덕진 유나이티드 팀장입니다! 공격수 보강 중인데 저희 팀에 합류해보실 의향 있으신가요?',
-      'PENDING', recordAt(-1, '18:00')
-    );
-    insertLog.run(null, null, userIds.player1, t2, userIds.host2, 'SEND_SCOUT_OFFER', null, 'PENDING', '덕진 유나이티드 팀 영입 제안', recordAt(-1, '18:00'));
+    const scoutOfferMessage = '덕진 유나이티드 팀장입니다! 공격수 보강 중인데 저희 팀에 합류해보실 의향 있으신가요?';
+    insertOffer.run(prof1, userIds.player1, userIds.host2, 'TEAM_INVITE', null, t2, scoutOfferMessage, 'PENDING', recordAt(-1, '18:00'));
+    insertLog.run(null, null, userIds.player1, t2, userIds.host2, 'SEND_SCOUT_OFFER', null, 'PENDING', scoutOfferMessage, recordAt(-1, '18:00'));
 
     // 7. COMPLETED 용병 매치 (경기 후 선수 평가 · 한 줄 코멘트 · POM 투표 즉시 시연용!) — 기준 -3일
     const m7 = Number(db.prepare(`
@@ -533,44 +531,47 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
-      '전북대 5vs5 매너 풋살 (완료)',
+      '전북대 대운동장 저녁 매너 풋살',
       'FUTSAL',
       '전북대 대운동장 인조잔디 A구장',
-      '즐겁게 종료된 5vs5 친선전입니다. 함께 뛴 동료에게 칭찬 태그·한 줄 코멘트와 오늘의 POM을 남겨주세요!',
+      '용병 6명 모집합니다. 경기가 끝나면 함께 뛴 동료에게 칭찬 태그·한 줄 코멘트와 POM 투표를 남겨 주세요!',
       kstAt(-3, '19:00'),
       kstAt(-3, '21:00'),
       5000, 6, 3, 'COMPLETED', 4, 3, recordAt(-5, '18:00')
     ).lastInsertRowid);
-    insertLog.run(m7, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 완료 매치 개설', recordAt(-5, '18:00'));
-    const p7_1 = Number(insertParticipation.run(m7, userIds.player1, 'PIVO', 'A', 'ATTENDED', recordAt(-4, '19:00')).lastInsertRowid);
-    const p7_2 = Number(insertParticipation.run(m7, userIds.player2, 'ALA', 'A', 'ATTENDED', recordAt(-4, '19:15')).lastInsertRowid);
-    const p7_3 = Number(insertParticipation.run(m7, userIds.player3, 'GK', 'B', 'ATTENDED', recordAt(-4, '19:30')).lastInsertRowid);
+    insertLog.run(m7, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-5, '18:00'));
+    const p7_1 = insertConfirmedJoin(m7, 'player1', 'PIVO', 'A', 'ATTENDED', recordAt(-4, '19:00'));
+    const p7_2 = insertConfirmedJoin(m7, 'player2', 'ALA', 'A', 'ATTENDED', recordAt(-4, '19:15'));
+    const p7_3 = insertConfirmedJoin(m7, 'player3', 'GK', 'B', 'ATTENDED', recordAt(-4, '19:30'));
+    insertLog.run(m7, null, null, null, userIds.host1, 'CLOSE_MATCH', 'RECRUITING', 'CLOSED', null, recordAt(-3, '12:00'));
     insertLog.run(m7, p7_1, userIds.player1, null, userIds.host1, 'MARK_ATTENDED', 'CONFIRMED', 'ATTENDED', null, recordAt(-3, '18:55'));
     insertLog.run(m7, p7_2, userIds.player2, null, userIds.host1, 'MARK_ATTENDED', 'CONFIRMED', 'ATTENDED', null, recordAt(-3, '18:56'));
     insertLog.run(m7, p7_3, userIds.player3, null, userIds.host1, 'MARK_ATTENDED', 'CONFIRMED', 'ATTENDED', null, recordAt(-3, '18:57'));
-    insertLog.run(m7, null, null, null, userIds.host1, 'COMPLETE_MATCH', 'CLOSED', 'COMPLETED', '최종 스코어 4:3 경기 완료', recordAt(-3, '21:10'));
+    insertLog.run(m7, null, null, null, userIds.host1, 'COMPLETE_MATCH', 'CLOSED', 'COMPLETED', '최종 스코어 RED 4 : 3 BLUE', recordAt(-3, '21:10'));
 
     // 경기 종료(-3일 21:00) 이후 기준 시각 이전에 남긴 평가·POM
     const insertReview = db.prepare(`
       INSERT INTO player_reviews (match_id, reviewer_id, reviewee_id, sentiment, skill_rating, skill_tags, manner_tags, comment, temp_delta, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const review1Comment = '패스 타이밍 정말 좋았고 실수해도 괜찮다고 격려해 주셔서 분위기 최고였습니다!';
+    const review2Comment = '경기 시작 15분 전에 도착해 준비 도와주시고, 중원 조율도 깔끔했습니다.';
     insertReview.run(
       m7, userIds.player2, userIds.player1, 'GOOD', 5,
       JSON.stringify(['PASS_SENSE', 'HIGH_WORKRATE']),
       JSON.stringify(['MOOD_MAKER', 'FAIR_PLAY']),
-      '패스 타이밍 정말 좋았고 실수해도 괜찮다고 격려해 주셔서 분위기 최고였습니다!',
+      review1Comment,
       0.8, recordAt(-3, '22:00')
     );
     insertReview.run(
       m7, userIds.host1, userIds.player2, 'GOOD', 5,
       JSON.stringify(['GAME_READING']),
       JSON.stringify(['GREAT_TEAMWORK', 'PUNCTUAL']),
-      '경기 시작 15분 전에 도착해 준비 도와주시고, 중원 조율도 깔끔했습니다.',
+      review2Comment,
       0.8, recordAt(-3, '22:10')
     );
-    insertLog.run(m7, null, userIds.player1, null, userIds.player2, 'SUBMIT_REVIEW', null, 'GOOD', '매너·실력 평가 등록 (+0.8°C)', recordAt(-3, '22:00'));
-    insertLog.run(m7, null, userIds.player2, null, userIds.host1, 'SUBMIT_REVIEW', null, 'GOOD', '매너·실력 평가 등록 (+0.8°C)', recordAt(-3, '22:10'));
+    insertLog.run(m7, null, userIds.player1, null, userIds.player2, 'SUBMIT_REVIEW', null, 'GOOD', `선수 평가 등록 (+0.8°C) — ${review1Comment.slice(0, 40)}`, recordAt(-3, '22:00'));
+    insertLog.run(m7, null, userIds.player2, null, userIds.host1, 'SUBMIT_REVIEW', null, 'GOOD', `선수 평가 등록 (+0.8°C) — ${review2Comment.slice(0, 40)}`, recordAt(-3, '22:10'));
 
     db.prepare(`
       INSERT INTO match_pom_votes (match_id, voter_id, nominee_id, created_at)
@@ -589,11 +590,11 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(2, '20:00'),
       5000, 12, 4, 'RECRUITING', recordAt(-8, '17:00')
     ).lastInsertRowid);
-    insertLog.run(m8, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:00'));
-    insertParticipation.run(m8, userIds.member1, 'FIXO', 'A', 'CONFIRMED', recordAt(-8, '18:00'));
-    insertParticipation.run(m8, userIds.member2, 'ALA', 'A', 'CONFIRMED', recordAt(-8, '18:05'));
-    insertParticipation.run(m8, userIds.member4, 'PIVO', 'B', 'CONFIRMED', recordAt(-8, '18:10'));
-    insertParticipation.run(m8, userIds.member6, 'GK', 'B', 'CONFIRMED', recordAt(-8, '18:15'));
+    insertLog.run(m8, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-8, '17:00'));
+    insertConfirmedJoin(m8, 'member1', 'FIXO', 'A', 'CONFIRMED', recordAt(-8, '18:00'));
+    insertConfirmedJoin(m8, 'member2', 'ALA', 'A', 'CONFIRMED', recordAt(-8, '18:05'));
+    insertConfirmedJoin(m8, 'member4', 'PIVO', 'B', 'CONFIRMED', recordAt(-8, '18:10'));
+    insertConfirmedJoin(m8, 'member6', 'GK', 'B', 'CONFIRMED', recordAt(-8, '18:15'));
 
     const m9 = Number(insertMatch.run(
       userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
@@ -605,25 +606,25 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(50, '21:30'),
       7000, 18, 4, 'RECRUITING', recordAt(-8, '17:10')
     ).lastInsertRowid);
-    insertLog.run(m9, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:10'));
-    insertParticipation.run(m9, userIds.member1, 'DF', 'A', 'CONFIRMED', recordAt(-8, '19:00'));
-    insertParticipation.run(m9, userIds.member3, 'MF', 'A', 'CONFIRMED', recordAt(-8, '19:05'));
-    insertParticipation.run(m9, userIds.member5, 'FW', 'B', 'CONFIRMED', recordAt(-8, '19:10'));
-    insertParticipation.run(m9, userIds.member7, 'GK', 'B', 'CONFIRMED', recordAt(-8, '19:15'));
+    insertLog.run(m9, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-8, '17:10'));
+    insertConfirmedJoin(m9, 'member1', 'DF', 'A', 'CONFIRMED', recordAt(-8, '19:00'));
+    insertConfirmedJoin(m9, 'member3', 'MF', 'A', 'CONFIRMED', recordAt(-8, '19:05'));
+    insertConfirmedJoin(m9, 'member5', 'FW', 'B', 'CONFIRMED', recordAt(-8, '19:10'));
+    insertConfirmedJoin(m9, 'member7', 'GK', 'B', 'CONFIRMED', recordAt(-8, '19:15'));
 
     const m10 = Number(insertMatch.run(
       userIds.host2, 'MERCENARY', 'BEGINNER', null, null,
       '실내 배드민턴 남녀 혼합 복식 용병',
       'BADMINTON',
-      '덕진 실내 배드민턴장 1코트',
-      '날씨와 관계없이 쾌적한 실내 코트! 라켓 대여 가능하며 입문자도 편하게 참여하세요.',
+      '덕진 실내 배드민턴장 1·2코트',
+      '코트 2면에서 혼합 복식을 돌아가며 진행합니다. 라켓 대여 가능하며 입문자도 편하게 참여하세요.',
       kstAt(4, '20:00'),
       kstAt(4, '22:00'),
       4000, 8, 2, 'RECRUITING', recordAt(-8, '17:20')
     ).lastInsertRowid);
-    insertLog.run(m10, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:20'));
-    insertParticipation.run(m10, userIds.member4, 'FRONT', 'A', 'CONFIRMED', recordAt(-8, '20:00'));
-    insertParticipation.run(m10, userIds.member8, 'BACK', 'B', 'CONFIRMED', recordAt(-8, '20:05'));
+    insertLog.run(m10, null, null, null, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-8, '17:20'));
+    insertConfirmedJoin(m10, 'member4', 'FRONT', 'A', 'CONFIRMED', recordAt(-8, '20:00'));
+    insertConfirmedJoin(m10, 'member8', 'BACK', 'B', 'CONFIRMED', recordAt(-8, '20:05'));
 
     const m11 = Number(insertMatch.run(
       userIds.host1, 'MERCENARY', 'INTERMEDIATE', null, null,
@@ -635,14 +636,14 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(7, '21:00'),
       3000, 10, 3, 'RECRUITING', recordAt(-8, '17:30')
     ).lastInsertRowid);
-    insertLog.run(m11, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:30'));
-    insertParticipation.run(m11, userIds.member2, 'PG', 'A', 'CONFIRMED', recordAt(-8, '21:00'));
-    insertParticipation.run(m11, userIds.member5, 'SF', 'A', 'CONFIRMED', recordAt(-8, '21:05'));
-    insertParticipation.run(m11, userIds.member6, 'C', 'B', 'CONFIRMED', recordAt(-8, '21:10'));
+    insertLog.run(m11, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-8, '17:30'));
+    insertConfirmedJoin(m11, 'member2', 'PG', 'A', 'CONFIRMED', recordAt(-8, '21:00'));
+    insertConfirmedJoin(m11, 'member5', 'SF', 'A', 'CONFIRMED', recordAt(-8, '21:05'));
+    insertConfirmedJoin(m11, 'member6', 'C', 'B', 'CONFIRMED', recordAt(-8, '21:10'));
 
     const m12 = Number(insertMatch.run(
       userIds.host2, 'TEAM_BATTLE', 'INTERMEDIATE', t2, null,
-      '[팀 대결] 덕진 유나이티드 오전 친선전',
+      '덕진 유나이티드 오전 5vs5 친선전',
       'FUTSAL',
       '덕진 풋살파크 실내 1구장',
       '오전 실내 구장에서 깔끔하게 5vs5 친선 대결할 팀 찾습니다!',
@@ -650,7 +651,7 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(10, '12:00'),
       20000, 10, 0, 'RECRUITING', recordAt(-8, '17:40')
     ).lastInsertRowid);
-    insertLog.run(m12, null, null, t2, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', '팀 대결 상대 모집 개설', recordAt(-8, '17:40'));
+    insertLog.run(m12, null, null, t2, userIds.host2, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-8, '17:40'));
 
     const m13 = Number(insertMatch.run(
       userIds.host1, 'MERCENARY', 'ANY', null, null,
@@ -662,10 +663,10 @@ export function seedInitialData(db, { baseTime = new Date() } = {}) {
       kstAt(58, '12:00'),
       6000, 10, 3, 'RECRUITING', recordAt(-8, '17:50')
     ).lastInsertRowid);
-    insertLog.run(m13, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', '초기 시연 매치 개설', recordAt(-8, '17:50'));
-    insertParticipation.run(m13, userIds.member1, 'FIXO', 'A', 'CONFIRMED', recordAt(-8, '22:00'));
-    insertParticipation.run(m13, userIds.member7, 'ALA', 'B', 'CONFIRMED', recordAt(-8, '22:05'));
-    insertParticipation.run(m13, userIds.member8, 'PIVO', 'B', 'CONFIRMED', recordAt(-8, '22:10'));
+    insertLog.run(m13, null, null, null, userIds.host1, 'CREATE_MATCH', null, 'RECRUITING', null, recordAt(-8, '17:50'));
+    insertConfirmedJoin(m13, 'member1', 'FIXO', 'A', 'CONFIRMED', recordAt(-8, '22:00'));
+    insertConfirmedJoin(m13, 'member7', 'ALA', 'B', 'CONFIRMED', recordAt(-8, '22:05'));
+    insertConfirmedJoin(m13, 'member8', 'PIVO', 'B', 'CONFIRMED', recordAt(-8, '22:10'));
 
     db.exec('COMMIT');
   } catch (err) {

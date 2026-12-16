@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "MatchUp - 풋살·운동 매치 용병 모집 및 노쇼 관리 웹서비스 (웹서비스설계 Term Project)",
+  "description": "MatchU - 풋살·운동 매치 용병 모집 및 노쇼 관리 웹서비스 (웹서비스설계 Term Project)",
   "engines": {
     "node": ">=24 <25"
   },
