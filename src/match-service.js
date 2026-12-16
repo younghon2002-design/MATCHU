@@ -705,7 +705,7 @@ export function createMatchService(
               action: 'AUTO_PROMOTE',
               fromStatus: 'WAITLISTED',
               toStatus: 'CONFIRMED',
-              reason: '확정자 취소로 대기열 1순위 자동 승급',
+              reason: '확정자 취소로 다음 대기자 자동 승급',
               causeLogId: cancelLogId,
             });
             updatedMatch = repo.getMatchById(match.id);
