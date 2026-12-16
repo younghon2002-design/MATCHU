@@ -2756,3 +2756,75 @@ test('T38: 출석·노쇼 기록이 있는 매치는 취소 금지 — 409 ATTEN
     await ctx.close();
   }
 });
+
+test('T39: 페널티가 있는 대기자는 자동 승급에서 제외 — 취소 승급·정원 증원 승급 모두 건너뛰고 WAITLISTED 유지, 페널티가 풀리면 다시 승급 대상', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const order = ['player1', 'host2', 'player2', 'player3']; // A·D 확정, B(player2)가 C(player3)보다 먼저 대기
+    const users = {};
+    for (const name of order) users[name] = await ctx.login(name);
+    const setPenalty = (username, active) =>
+      ctx.db.prepare('UPDATE users SET penalty_active = ? WHERE username = ?').run(active ? 1 : 0, username);
+    const partStatus = (matchId, username) =>
+      ctx.db
+        .prepare('SELECT p.status FROM participations p JOIN users u ON u.id = p.user_id WHERE p.match_id = ? AND u.username = ?')
+        .get(matchId, username)?.status;
+    const matchRow = (matchId) => ({ ...ctx.db.prepare('SELECT status, confirmed_count FROM matches WHERE id = ?').get(matchId) });
+
+    // 준비: 정원 2명(개설 최소 정원) 매치 두 개에 A·D 확정, B·C 순서로 대기 (B가 먼저 대기)
+    const setup = async (title, startTime, endTime) => {
+      const created = await ctx.req('POST', '/api/matches', {
+        token: host1.accessToken,
+        body: { title, sport: 'FUTSAL', location: '전북대 대운동장', startTime, endTime, fee: 5000, maxPlayers: 2 },
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.data));
+      const id = created.data.match.id;
+      const partIds = {};
+      for (const name of order) {
+        const joined = await ctx.req('POST', `/api/matches/${id}/participations`, { token: users[name].accessToken });
+        assert.equal(joined.status, 201, JSON.stringify(joined.data));
+        partIds[name] = joined.data.participation.id;
+      }
+      assert.deepEqual(order.map((n) => partStatus(id, n)), ['CONFIRMED', 'CONFIRMED', 'WAITLISTED', 'WAITLISTED']);
+      return { id, partIds };
+    };
+    const cancelCase = await setup('페널티 대기자 승급 제외 (취소 승급)', '2026-12-30T19:00', '2026-12-30T21:00');
+    const raiseCase = await setup('페널티 대기자 승급 제외 (정원 증원 승급)', '2026-12-31T19:00', '2026-12-31T21:00');
+
+    // B에게 페널티 설정
+    setPenalty('player2', true);
+
+    // 1. 취소 승급: A 취소 → C가 승급, B는 WAITLISTED 그대로
+    const cancelA = await ctx.req('POST', `/api/participations/${cancelCase.partIds.player1}/cancel`, {
+      token: users.player1.accessToken,
+    });
+    assert.equal(cancelA.status, 200);
+    assert.equal(cancelA.data.promoted?.id, cancelCase.partIds.player3);
+    assert.equal(partStatus(cancelCase.id, 'player3'), 'CONFIRMED');
+    assert.equal(partStatus(cancelCase.id, 'player2'), 'WAITLISTED');
+    assert.deepEqual(matchRow(cancelCase.id), { status: 'FULL', confirmed_count: 2 });
+
+    // 2. 정원 증원 승급: 2명 → 4명으로 늘려도 C만 승급, B는 WAITLISTED 그대로 (남은 자리로 RECRUITING)
+    const raised = await ctx.req('PATCH', `/api/matches/${raiseCase.id}`, {
+      token: host1.accessToken,
+      body: { maxPlayers: 4 },
+    });
+    assert.equal(raised.status, 200, JSON.stringify(raised.data));
+    assert.deepEqual(raised.data.promoted.map((p) => p.id), [raiseCase.partIds.player3]);
+    assert.equal(partStatus(raiseCase.id, 'player3'), 'CONFIRMED');
+    assert.equal(partStatus(raiseCase.id, 'player2'), 'WAITLISTED');
+    assert.deepEqual(matchRow(raiseCase.id), { status: 'RECRUITING', confirmed_count: 3 });
+
+    // 3. 페널티가 풀리면 다음 승급 때 다시 대상: 취소 승급 매치에서 D 취소 → B 승급
+    setPenalty('player2', false);
+    const cancelD = await ctx.req('POST', `/api/participations/${cancelCase.partIds.host2}/cancel`, {
+      token: users.host2.accessToken,
+    });
+    assert.equal(cancelD.status, 200);
+    assert.equal(cancelD.data.promoted?.id, cancelCase.partIds.player2);
+    assert.equal(partStatus(cancelCase.id, 'player2'), 'CONFIRMED');
+  } finally {
+    await ctx.close();
+  }
+});

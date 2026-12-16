@@ -682,6 +682,8 @@ export function createRepository(db) {
         .get(userId, excludeMatchId, endTime, startTime) || null;
     },
 
+    // 자동 승급 대상: 페널티가 없는 대기자 중 가장 먼저 신청한 사람 (신규 신청과 같은 페널티 규칙)
+    // 건너뛴 페널티 대기자는 WAITLISTED 그대로 두고, 페널티가 풀리면 다음 승급 때 다시 대상이 된다.
     findNextWaitlisted(matchId) {
       const row = db
         .prepare(`
@@ -689,7 +691,7 @@ export function createRepository(db) {
                  u.penalty_active AS user_penalty_active
           FROM participations p
           JOIN users u ON u.id = p.user_id
-          WHERE p.match_id = ? AND p.status = 'WAITLISTED'
+          WHERE p.match_id = ? AND p.status = 'WAITLISTED' AND u.penalty_active = 0
           ORDER BY p.created_at ASC, p.id ASC
           LIMIT 1
         `)
