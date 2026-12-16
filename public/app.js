@@ -15,7 +15,7 @@ const SPORT_POSITION_OPTIONS = {
     { value: 'PIVO', short: 'PIVO', label: '피보 · 공격 (PIVO)' },
     { value: 'ALA', short: 'ALA', label: '아라 · 측면 (ALA)' },
     { value: 'FIXO', short: 'FIXO', label: '픽소 · 수비 (FIXO)' },
-    { value: 'GK', short: 'GK', label: '골레이로 (GK)' },
+    { value: 'GK', short: 'GK', label: '골키퍼 (GK)' },
   ],
   SOCCER: [
     { value: 'ALL', short: 'ALL', label: '올라운드 (ALL)' },
@@ -44,6 +44,13 @@ const POSITION_SHORT_LABELS = {
   ALL: 'ALL', PIVO: 'PIVO', ALA: 'ALA', FIXO: 'FIXO', GK: 'GK',
   FW: 'FW', MF: 'MF', DF: 'DF',
   PG: 'PG', SG: 'SG', SF: 'SF', PF: 'PF', C: 'C',
+  FRONT: '전위', BACK: '후위', SINGLES: '단식',
+};
+
+const POSITION_KO_LABELS = {
+  ALL: '올라운드', PIVO: '피보', ALA: '아라', FIXO: '픽소', GK: '골키퍼',
+  FW: '공격수', MF: '미드필더', DF: '수비수',
+  PG: '포인트가드', SG: '슈팅가드', SF: '스몰포워드', PF: '파워포워드', C: '센터',
   FRONT: '전위', BACK: '후위', SINGLES: '단식',
 };
 
@@ -93,14 +100,17 @@ function renderScoutPositionPills() {
   if (!wrap) return;
   const sport = state.scoutFilters.sport;
   const options = sport
-    ? SPORT_POSITION_OPTIONS[sport] || []
+    ? (SPORT_POSITION_OPTIONS[sport] || []).map((o) => ({
+        value: o.value,
+        koLabel: POSITION_KO_LABELS[o.value] || o.short,
+      }))
     : [
-        { value: 'PIVO', short: 'PIVO' },
-        { value: 'ALA', short: 'ALA' },
-        { value: 'GK', short: 'GK' },
-        { value: 'PG', short: 'PG' },
-        { value: 'C', short: 'C' },
-        { value: 'FRONT', short: '전위' },
+        { value: 'PIVO', koLabel: POSITION_KO_LABELS.PIVO },
+        { value: 'ALA', koLabel: POSITION_KO_LABELS.ALA },
+        { value: 'GK', koLabel: POSITION_KO_LABELS.GK },
+        { value: 'PG', koLabel: POSITION_KO_LABELS.PG },
+        { value: 'C', koLabel: POSITION_KO_LABELS.C },
+        { value: 'FRONT', koLabel: POSITION_KO_LABELS.FRONT },
       ];
 
   if (state.scoutFilters.position && !options.some((o) => o.value === state.scoutFilters.position)) {
@@ -111,7 +121,7 @@ function renderScoutPositionPills() {
     `<button class="mode-pill ${state.scoutFilters.position === '' ? 'active' : ''}" data-pos="">전체 포지션</button>`,
     ...options.map(
       (o) =>
-        `<button class="mode-pill ${state.scoutFilters.position === o.value ? 'active' : ''}" data-pos="${o.value}">${o.short}</button>`
+        `<button class="mode-pill ${state.scoutFilters.position === o.value ? 'active' : ''}" data-pos="${o.value}">${o.koLabel}</button>`
     ),
   ].join('');
 
@@ -160,18 +170,87 @@ function renderMatchStatusBadge(status, { displayStatus = '', recruitExpired = f
   const prefix = dot && (code === 'RECRUITING' || code === 'IN_PROGRESS') ? '● ' : '';
   return `<span class="tag ${tagClass}">${prefix}${label}</span>`;
 }
+const ROLE_LABELS = { HOST: '호스트', PLAYER: '플레이어', ADMIN: '관리자' };
 const PART_STATUS_LABELS = { CONFIRMED: '참가 확정', WAITLISTED: '대기열', CANCELLED: '본인 취소', LATE_CANCELLED: '직전 취소', ATTENDED: '출석 완료', NO_SHOW: '노쇼', MATCH_CANCELLED: '매치 취소됨' };
-const CHALLENGE_STATUS_LABELS = { PENDING: '수락 대기', ACCEPTED: '대결 성사', REJECTED: '거절됨', WITHDRAWN: '신청 철회' };
+const CHALLENGE_STATUS_LABELS = { PENDING: '수락 대기', ACCEPTED: '대결 성사', REJECTED: '거절됨', WITHDRAWN: '철회됨' };
+const AUDIT_EXTRA_STATUS_LABELS = {
+  ACTIVE: '정상',
+  WARNING: '경고',
+  RESTRICTED: '제한',
+  OPEN: '공개',
+  PAUSED: '일시중지',
+  GOOD: '좋았어요',
+  BAD: '아쉬웠어요',
+  VOTED: '투표 완료',
+  A: 'RED 팀',
+  B: 'BLUE 팀',
+};
 const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
 const LATE_CANCEL_CONFIRM_MSG =
   "경기 시작 8시간 이내 취소는 '직전 취소'로 기록되고 매너 온도가 1.0°C 내려가요. 노쇼 횟수에는 포함되지 않아요. 취소할까요?";
 
 function formatAuditStatus(status, action = '') {
   if (!status) return '';
-  if (action === 'CANCEL_MATCH' || action.endsWith('_MATCH')) {
-    return MATCH_STATUS_LABELS[status] || PART_STATUS_LABELS[status] || CHALLENGE_STATUS_LABELS[status] || status;
+  if (action.includes('SCOUT_OFFER')) {
+    return OFFER_STATUS_LABELS[status] || PART_STATUS_LABELS[status] || AUDIT_EXTRA_STATUS_LABELS[status] || status;
   }
-  return PART_STATUS_LABELS[status] || MATCH_STATUS_LABELS[status] || CHALLENGE_STATUS_LABELS[status] || status;
+  if (action.includes('CHALLENGE')) {
+    return CHALLENGE_STATUS_LABELS[status] || MATCH_STATUS_LABELS[status] || AUDIT_EXTRA_STATUS_LABELS[status] || status;
+  }
+  if (action === 'CANCEL_MATCH' || action.endsWith('_MATCH')) {
+    return MATCH_STATUS_LABELS[status] || PART_STATUS_LABELS[status] || AUDIT_EXTRA_STATUS_LABELS[status] || status;
+  }
+  return (
+    PART_STATUS_LABELS[status] ||
+    MATCH_STATUS_LABELS[status] ||
+    CHALLENGE_STATUS_LABELS[status] ||
+    OFFER_STATUS_LABELS[status] ||
+    AUDIT_EXTRA_STATUS_LABELS[status] ||
+    status
+  );
+}
+
+function formatAuditTransition(fromStatus, toStatus, action = '') {
+  if (!fromStatus && !toStatus) return '';
+  const fromLabel = fromStatus ? formatAuditStatus(fromStatus, action) : '';
+  const toLabel = toStatus ? formatAuditStatus(toStatus, action) : '';
+  if (fromLabel && toLabel) return ` · ${fromLabel} → ${toLabel}`;
+  if (toLabel) return ` · → ${toLabel}`;
+  return ` · ${fromLabel}`;
+}
+
+function formatAuditTargetUser(log) {
+  if (!log?.targetUserName) return '';
+  if (log.targetUserId && log.actorId && log.targetUserId === log.actorId) return '';
+  if (log.targetUserName === log.actorName) return '';
+  return ` · 대상 ${escapeHtml(log.targetUserName)}`;
+}
+
+function confirmParticipationCancel(cancelPolicy, partStatus) {
+  if (cancelPolicy === 'LATE') {
+    return openConfirmDialog({
+      title: '직전 취소 확인',
+      message: LATE_CANCEL_CONFIRM_MSG,
+      confirmText: '직전 취소',
+      tone: 'warn',
+    });
+  }
+  if (partStatus === 'WAITLISTED') {
+    return openConfirmDialog({
+      title: '대기 취소 확인',
+      message: '대기를 취소하면 이 매치에는 다시 신청할 수 없어요. 취소할까요?',
+      confirmText: '대기 취소',
+      cancelText: '돌아가기',
+      tone: 'danger',
+    });
+  }
+  return openConfirmDialog({
+    title: '참가 취소 확인',
+    message: '취소하면 이 매치에는 다시 신청할 수 없어요. 대기자가 있으면 내 자리로 자동 승급돼요. 취소할까요?',
+    confirmText: '참가 취소',
+    cancelText: '돌아가기',
+    tone: 'danger',
+  });
 }
 
 function formatCancelSuccessToast(res) {
@@ -209,7 +288,7 @@ function syncCreateMatchMinDateTime() {
 
 const ACTION_LABELS = {
   CREATE_MATCH: '매치 개설', UPDATE_MATCH: '매치 수정', CLOSE_MATCH: '모집 확정', COMPLETE_MATCH: '경기 완료',
-  CANCEL_MATCH: '매치 취소(비활성화)', JOIN_CONFIRMED: '용병 참가 확정', JOIN_WAITLISTED: '대기열 등록',
+  CANCEL_MATCH: '매치 취소', JOIN_CONFIRMED: '용병 참가 확정', JOIN_WAITLISTED: '대기열 등록',
   CANCEL_PARTICIPATION: '참가/대기 취소', LATE_CANCEL_PARTICIPATION: '직전 취소 (매너 -1.0°C)', AUTO_PROMOTE: '대기열 자동 승급', MARK_ATTENDED: '출석 체크',
   MARK_NO_SHOW: '노쇼 기록', PENALTY_TRIGGERED: '개인 노쇼 페널티 발동', RESET_PENALTY: '관리자 개인 페널티 해제',
   ASSIGN_TEAMS: 'A/B 팀 균형 배정', SWAP_TEAM: '참가자 팀 변경', RECORD_SCORE: '스코어·팀 전적 반영',
@@ -712,7 +791,7 @@ function renderHeaderAndNav() {
               <strong>${escapeHtml(u.name)}</strong>
               ${renderMannerBadge(u.mannerTemp)}
             </div>
-            <div class="muted" style="margin-top:3px;">@${escapeHtml(u.username)} · ${escapeHtml(u.role)}${u.penaltyActive ? ' · 참가 제한 중' : ''}</div>
+            <div class="muted" style="margin-top:3px;">@${escapeHtml(u.username)} · ${escapeHtml(ROLE_LABELS[u.role] || u.role)}${u.penaltyActive ? ' · 참가 제한 중' : ''}</div>
           </div>
           ${u.role !== 'ADMIN' ? `<button type="button" class="profile-menu-item" data-menu-action="mine-schedule"><span>내 일정 캘린더</span><span class="muted">↗</span></button>` : ''}
           ${u.role !== 'ADMIN' ? `<button type="button" class="profile-menu-item" data-menu-action="mine-report"><span>매너 리포트 · 내 크루</span><span class="muted">↗</span></button>` : ''}
@@ -852,8 +931,8 @@ async function loadAllOverview() {
     const statMercEl = document.getElementById('statMercenary');
     const statBattleEl = document.getElementById('statBattle');
     if (statTeamsEl) statTeamsEl.textContent = `${teams.length}`;
-    if (statMercEl) statMercEl.textContent = `${matches.filter((m) => m.matchType === 'MERCENARY' && ['RECRUITING', 'FULL'].includes(m.status)).length}`;
-    if (statBattleEl) statBattleEl.textContent = `${matches.filter((m) => m.matchType === 'TEAM_BATTLE' && ['RECRUITING', 'CLOSED'].includes(m.status)).length}`;
+    if (statMercEl) statMercEl.textContent = `${matches.filter((m) => m.matchType === 'MERCENARY' && m.status === 'RECRUITING').length}`;
+    if (statBattleEl) statBattleEl.textContent = `${matches.filter((m) => m.matchType === 'TEAM_BATTLE' && m.status === 'RECRUITING').length}`;
     renderHeroSpotlight(matches);
     if (matches.length > 0 && state.homeCalYear === 2026 && state.homeCalMonth === 11) {
       const firstDate = (matches[0].startTime || '').slice(0, 10);
@@ -2095,7 +2174,7 @@ function applyPitchFormation(formationId) {
 /* =================================================
    MATCH DETAIL MODAL
 ================================================= */
-async function openMatchDetail(matchId, preferredTab = null) {
+async function openMatchDetail(matchId, preferredTab = null, { skipUserSync = false } = {}) {
   const isNewMatch = state.activeMatchId !== matchId;
   if (isNewMatch) {
     state.pitchFormation = null;
@@ -2110,7 +2189,10 @@ async function openMatchDetail(matchId, preferredTab = null) {
   syncModalScrollLock();
   document.getElementById('detailBody').innerHTML = `<p class="muted">매치 정보를 불러오는 중...</p>`;
   try {
-    const data = await api(`/api/matches/${matchId}`);
+    const [, data] = await Promise.all([
+      state.token && !skipUserSync ? syncCurrentUser() : Promise.resolve(),
+      api(`/api/matches/${matchId}`),
+    ]);
     if (!state.detailTab) {
       const canDefaultReviews =
         data.match.status === 'COMPLETED' && !(data.match.matchType === 'TEAM_BATTLE' && data.match.awayNoShow);
@@ -2176,7 +2258,7 @@ function buildReviewsTabHtml({ match, participations, homeTeamMembers = [], away
     if (!state.user) {
       pomActionHtml = `<div class="muted">출석한 참가자 또는 호스트 계정으로 로그인하면 오늘의 POM에 투표할 수 있습니다.</div>`;
     } else if (!canInteract) {
-      pomActionHtml = `<div class="muted">이 경기에 실제 출석(ATTENDED)한 참가자 또는 호스트만 POM 투표에 참여할 수 있습니다.</div>`;
+      pomActionHtml = `<div class="muted">이 경기에 실제 출석한 참가자 또는 호스트만 POM 투표에 참여할 수 있어요.</div>`;
     } else if (pomSummary?.myVoteNomineeId) {
       const myChoice = eligiblePlayers.find((p) => p.userId === pomSummary.myVoteNomineeId);
       pomActionHtml = `<div class="tag tag-green">✓ 오늘의 POM 투표 완료${myChoice ? ` — ${escapeHtml(myChoice.userName)}` : ''}</div>`;
@@ -2198,7 +2280,7 @@ function buildReviewsTabHtml({ match, participations, homeTeamMembers = [], away
 
   let reviewFormHtml = '';
   if (match.status !== 'COMPLETED') {
-    reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">경기가 <strong>완료(COMPLETED)</strong> 처리되면 출석한 참가자끼리 매너·실력 태그 평가와 한 줄 코멘트, POM 투표를 남길 수 있습니다.</p></div>`;
+    reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">경기가 <strong>종료</strong> 처리되면 출석한 참가자끼리 매너·실력 태그 평가와 한 줄 코멘트, POM 투표를 남길 수 있어요.</p></div>`;
   } else if (!state.user) {
     reviewFormHtml = `
       <div class="detail-panel">
@@ -2207,7 +2289,7 @@ function buildReviewsTabHtml({ match, participations, homeTeamMembers = [], away
         <button type="button" class="btn btn-dark btn-sm" id="reviewLoginBtn">로그인하기</button>
       </div>`;
   } else if (!canInteract) {
-    reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">이 매치에 실제 출석(ATTENDED) 확인된 참가자 또는 호스트만 선수 평가를 등록할 수 있습니다.</p></div>`;
+    reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">이 매치에 실제 출석 확인된 참가자 또는 호스트만 선수 평가를 등록할 수 있어요.</p></div>`;
   } else if (reviewableTargets.length === 0) {
     reviewFormHtml = `<div class="detail-panel"><p class="subtext" style="margin:0;">✓ 함께 뛴 출석 동료에 대한 평가를 모두 완료했습니다! 아래 피드에서 등록된 리뷰를 확인해보세요.</p></div>`;
   } else {
@@ -2403,32 +2485,60 @@ function renderMatchDetail(data) {
         </div>`;
     } else if (state.user && !isHomeCaptain && match.status === 'RECRUITING') {
       const minReq = MIN_TEAM_MEMBERS[match.sport] || 5;
-      const hasUnderStrength = eligibleTeams.some((t) => (t.memberCount ?? 1) < minReq);
+      const myEligibleIds = new Set(eligibleTeams.map((t) => t.id));
+      const myChallenges = (challenges || []).filter((c) => myEligibleIds.has(c.challengerTeamId));
+      const challengedTeamIds = new Set(myChallenges.map((c) => c.challengerTeamId));
+      const availableTeams = eligibleTeams.filter((t) => !challengedTeamIds.has(t.id));
+      const hasUnderStrength = availableTeams.some((t) => (t.memberCount ?? 1) < minReq);
+
+      const myChallengesHtml =
+        myChallenges.length > 0
+          ? `<div class="stack" style="gap:8px;${availableTeams.length > 0 ? 'margin-bottom:12px;' : ''}">
+              <div class="muted" style="font-size:0.8rem;font-weight:700;">우리 팀 신청 현황</div>
+              ${myChallenges
+                .map((c) => {
+                  const statusText = CHALLENGE_STATUS_LABELS[c.status] || c.status;
+                  const canWithdrawMine = c.status === 'PENDING' && c.requesterId === state.user.id;
+                  return `<div class="action-row" style="justify-content:space-between;padding:8px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-soft);">
+                    <div class="action-row" style="gap:8px;">
+                      <strong>${escapeHtml(c.challengerTeamName)}</strong>
+                      <span class="tag tag-${c.status}">${statusText}</span>
+                    </div>
+                    ${canWithdrawMine ? `<button type="button" class="btn btn-outline btn-sm withdraw-ch-btn" data-ch-id="${c.id}">신청 철회</button>` : ''}
+                  </div>`;
+                })
+                .join('')}
+            </div>`
+          : '';
+
       challengeActionHtml = `
         <div class="detail-panel">
           <h4>우리 팀으로 대결 신청</h4>
-          <p class="muted" style="margin:0 0 10px;">${SPORT_LABELS[match.sport] || match.sport} 팀 대결은 양 팀 모두 <strong>최소 ${minReq}명 이상</strong>이어야 성사됩니다.${hasUnderStrength ? ` <button type="button" class="link-btn" id="detailGoScoutBtn" style="font-size:0.8rem;">용병 스카우트에서 팀원 영입 ↗</button>` : ''}</p>
+          ${availableTeams.length > 0 ? `<p class="muted" style="margin:0 0 10px;">${SPORT_LABELS[match.sport] || match.sport} 팀 대결은 양 팀 모두 <strong>최소 ${minReq}명 이상</strong>이어야 성사됩니다.${hasUnderStrength ? ` <button type="button" class="link-btn" id="detailGoScoutBtn" style="font-size:0.8rem;">용병 스카우트에서 팀원 영입 ↗</button>` : ''}</p>` : ''}
           <div id="detailActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
+          ${myChallengesHtml}
           ${
             eligibleTeams.length === 0
               ? `<p class="subtext" style="margin:0;">이 매치 종목의 팀장인 팀이 없습니다. <strong>팀 &amp; 랭킹</strong> 탭에서 팀을 창단해보세요.</p>`
-              : `
-                <form id="sendChallengeForm" class="stack">
-                  <select name="challengerTeamId" class="input" style="max-width:360px;">
-                    ${eligibleTeams
-                      .map((t) => {
-                        const cnt = t.memberCount ?? 1;
-                        const readyStr = cnt >= minReq ? `멤버 ${cnt}명 · 가능` : `멤버 ${cnt}/${minReq}명 · ${minReq - cnt}명 부족`;
-                        return `<option value="${t.id}">${escapeHtml(t.name)} (${readyStr}${t.penaltyActive ? ' · 제한됨' : ''})</option>`;
-                      })
-                      .join('')}
-                  </select>
-                  <div class="action-row">
-                    <input name="message" class="input" style="flex:1; min-width:240px;" required minlength="5" maxlength="200" placeholder="홈 팀에게 전할 출사표 메시지를 입력하세요 (5~200자)" ${matchStarted || recruitExpired ? 'disabled' : ''} />
-                    <button type="submit" class="btn btn-dark" ${matchStarted || recruitExpired ? 'disabled' : ''}>대결 신청 보내기</button>
-                    ${recruitExpired ? `<span class="muted lock-reason">모집 기간이 끝난 경기예요</span>` : matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}
-                  </div>
-                </form>`
+              : availableTeams.length === 0
+                ? ''
+                : `
+                  <form id="sendChallengeForm" class="stack">
+                    <select name="challengerTeamId" class="input" style="max-width:360px;">
+                      ${availableTeams
+                        .map((t) => {
+                          const cnt = t.memberCount ?? 1;
+                          const readyStr = cnt >= minReq ? `멤버 ${cnt}명 · 가능` : `멤버 ${cnt}/${minReq}명 · ${minReq - cnt}명 부족`;
+                          return `<option value="${t.id}">${escapeHtml(t.name)} (${readyStr}${t.penaltyActive ? ' · 제한됨' : ''})</option>`;
+                        })
+                        .join('')}
+                    </select>
+                    <div class="action-row">
+                      <input name="message" class="input" style="flex:1; min-width:240px;" required minlength="5" maxlength="200" placeholder="홈 팀에게 전할 출사표 메시지를 입력하세요 (5~200자)" ${matchStarted || recruitExpired ? 'disabled' : ''} />
+                      <button type="submit" class="btn btn-dark" ${matchStarted || recruitExpired ? 'disabled' : ''}>대결 신청 보내기</button>
+                      ${recruitExpired ? `<span class="muted lock-reason">모집 기간이 끝난 경기예요</span>` : matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}
+                    </div>
+                  </form>`
           }
         </div>`;
     }
@@ -2459,10 +2569,10 @@ function renderMatchDetail(data) {
             ['RECRUITING', 'CLOSED'].includes(match.status)
               ? `
                 <form id="cancelMatchForm" class="action-row">
-                  <input name="reason" class="input" style="flex:1; min-width:220px;" required minlength="5" maxlength="200" placeholder="매치 취소(비활성화) 사유 입력 (5자 이상)" />
+                  <input name="reason" class="input" style="flex:1; min-width:220px;" required minlength="5" maxlength="200" placeholder="매치 취소 사유 입력 (5자 이상)" />
                   <button type="submit" class="btn btn-danger btn-sm">매치 취소</button>
                 </form>`
-              : `<p class="subtext" style="margin:0;">종료된 매치(${match.status})는 전적 및 감사 기록으로 보존됩니다.</p>`
+              : `<p class="subtext" style="margin:0;">종료된 매치(${MATCH_STATUS_LABELS[match.status] || match.status})는 전적 및 감사 기록으로 보존됩니다.</p>`
           }
         </div>`;
     }
@@ -2546,7 +2656,7 @@ function renderMatchDetail(data) {
       let cancelControlHtml = '';
       if (canCancelMine) {
         if (cancelPolicy === 'LATE') {
-          cancelControlHtml = `<button class="btn btn-warn btn-sm" id="cancelMyPartBtn" data-part-id="${myParticipation.id}" data-cancel-policy="LATE">직전 취소</button>`;
+          cancelControlHtml = `<button class="btn btn-warn btn-sm" id="cancelMyPartBtn" data-part-id="${myParticipation.id}" data-cancel-policy="LATE" data-part-status="${myParticipation.status}">직전 취소</button>`;
         } else {
           const freeCancelNotice =
             myParticipation.status === 'CONFIRMED'
@@ -2556,7 +2666,8 @@ function renderMatchDetail(data) {
                   ? `<span class="muted cancel-policy-note">${formatMonthDayTime(timeRules.lateCancelFrom)}까지 불이익 없이 취소할 수 있어요</span>`
                   : ''
               : '';
-          cancelControlHtml = `<button class="btn btn-danger btn-sm" id="cancelMyPartBtn" data-part-id="${myParticipation.id}" data-cancel-policy="NORMAL">참가 취소</button>${freeCancelNotice}`;
+          const cancelBtnLabel = myParticipation.status === 'WAITLISTED' ? '대기 취소' : '참가 취소';
+          cancelControlHtml = `<button class="btn btn-danger btn-sm" id="cancelMyPartBtn" data-part-id="${myParticipation.id}" data-cancel-policy="NORMAL" data-part-status="${myParticipation.status}">${cancelBtnLabel}</button>${freeCancelNotice}`;
         }
       } else if (isActiveParticipation) {
         const blockedReason = matchStarted
@@ -2621,7 +2732,7 @@ function renderMatchDetail(data) {
                     </select>
                     <button class="btn btn-dark" id="joinMatchBtn" ${joinDisabled ? 'disabled' : ''}>${match.confirmedCount >= match.maxPlayers ? '대기열 신청' : '참가 신청하기'}</button>
                     ${joinBlockedReason ? `<span class="muted lock-reason">${joinBlockedReason}</span>` : ''}
-                    ${state.user.penaltyActive ? `<span class="tag tag-rose">페널티 제한 상태 (서버 403 차단)</span>` : ''}
+                    ${state.user.penaltyActive ? `<span class="tag tag-rose">노쇼 페널티로 참가 신청이 제한된 상태예요</span>` : ''}
                   </div>
 
                   <div id="joinCodeBox" class="${defaultJoinMode === 'code' ? '' : 'hidden'}">
@@ -2643,7 +2754,7 @@ function renderMatchDetail(data) {
           <div id="hostActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>
           <div class="action-row" style="margin-bottom:12px;">
             ${['RECRUITING', 'FULL', 'CLOSED'].includes(match.status) ? `<button class="btn btn-outline btn-sm" id="assignTeamsBtn">포지션 균형 A/B 팀 배정</button>` : ''}
-            ${isOpenForJoin ? `<button class="btn btn-dark btn-sm" id="closeMatchBtn">모집 확정 (CLOSED)</button>` : ''}
+            ${isOpenForJoin ? `<button class="btn btn-dark btn-sm" id="closeMatchBtn">모집 확정</button>` : ''}
           </div>
           ${
             match.status === 'CLOSED'
@@ -2653,17 +2764,26 @@ function renderMatchDetail(data) {
                   <span>:</span>
                   <input name="scoreB" type="number" class="input num" style="width:68px; text-align:center;" min="0" max="50" placeholder="-" ${!matchStarted ? 'disabled' : ''} />
                   <span class="muted">BLUE</span>
-                  <button type="submit" class="btn btn-green btn-sm" ${!matchStarted ? 'disabled' : ''}>경기 완료 (COMPLETED)</button>
+                  <button type="submit" class="btn btn-green btn-sm" ${!matchStarted ? 'disabled' : ''}>경기 완료 처리</button>
                 </form>
                 ${!matchStarted ? `<p class="muted lock-reason" style="margin:0 0 12px;">경기 시작 이후에 완료 처리할 수 있어요</p>` : ''}`
               : ''
           }
           ${
             isOpenForJoin
-              ? `<form id="editMatchForm" class="action-row" style="margin-bottom:12px;">
-                  <input name="title" class="input" style="max-width:240px;" value="${escapeHtml(match.title)}" />
-                  <input name="maxPlayers" type="number" class="input" style="max-width:96px;" min="2" max="30" value="${match.maxPlayers}" />
-                  <input name="fee" type="number" class="input" style="max-width:110px;" min="0" max="100000" value="${match.fee}" />
+              ? `<form id="editMatchForm" class="edit-match-form" style="margin-bottom:12px;">
+                  <label class="field edit-field-title">
+                    <span>제목</span>
+                    <input name="title" class="input" value="${escapeHtml(match.title)}" />
+                  </label>
+                  <label class="field edit-field-num">
+                    <span>모집 정원</span>
+                    <input name="maxPlayers" type="number" class="input num" min="2" max="30" value="${match.maxPlayers}" />
+                  </label>
+                  <label class="field edit-field-fee">
+                    <span>참가비(원)</span>
+                    <input name="fee" type="number" class="input num" min="0" max="100000" value="${match.fee}" />
+                  </label>
                   <button type="submit" class="btn btn-outline btn-sm">정보·정원 수정</button>
                 </form>`
               : ''
@@ -2673,10 +2793,10 @@ function renderMatchDetail(data) {
               ? hasAttendanceRecord
                 ? `<p class="lock-notice" style="margin:0;">출석·노쇼 기록이 있어서 매치를 취소할 수 없어요. 남은 출석 체크 후 완료 처리해 주세요.</p>`
                 : `<form id="cancelMatchForm" class="action-row">
-                    <input name="reason" class="input" style="flex:1; min-width:220px;" required minlength="5" maxlength="200" placeholder="매치 취소(비활성화) 사유 입력 (5자 이상)" />
+                    <input name="reason" class="input" style="flex:1; min-width:220px;" required minlength="5" maxlength="200" placeholder="매치 취소 사유 입력 (5자 이상)" />
                     <button type="submit" class="btn btn-danger btn-sm">매치 취소</button>
                   </form>`
-              : `<p class="subtext" style="margin:0;">종료된 매치(${match.status})는 감사 기록으로 보존됩니다.</p>`
+              : `<p class="subtext" style="margin:0;">종료된 매치(${MATCH_STATUS_LABELS[match.status] || match.status})는 감사 기록으로 보존됩니다.</p>`
           }
         </div>`;
     }
@@ -2742,11 +2862,7 @@ function renderMatchDetail(data) {
                   <span class="muted num">${formatDateTime(l.createdAt)}</span>
                 </div>
                 <div class="muted">
-                  수행: ${escapeHtml(l.actorName)} (${l.actorRole})
-                  ${l.targetUserName ? ` · 대상 ${escapeHtml(l.targetUserName)}` : ''}
-                  ${l.targetTeamName ? ` · 팀 ${escapeHtml(l.targetTeamName)}` : ''}
-                  ${l.fromStatus || l.toStatus ? ` · ${l.fromStatus ? formatAuditStatus(l.fromStatus, l.action) : '없음'} → ${l.toStatus ? formatAuditStatus(l.toStatus, l.action) : '-'}` : ''}
-                  ${l.causeLogId ? ` · 원인 #${l.causeLogId}` : ''}
+                  수행: ${escapeHtml(l.actorName)} (${ROLE_LABELS[l.actorRole] || l.actorRole})${formatAuditTargetUser(l)}${l.targetTeamName ? ` · 팀 ${escapeHtml(l.targetTeamName)}` : ''}${formatAuditTransition(l.fromStatus, l.toStatus, l.action)}${l.causeLogId ? ` · 원인 #${l.causeLogId}` : ''}
                 </div>
                 ${l.reason ? `<div style="margin-top:3px;">${escapeHtml(l.reason)}</div>` : ''}
               </div>`
@@ -2789,6 +2905,15 @@ function renderMatchDetail(data) {
       <div class="meta-row">${ICONS.user}<span>호스트 ${escapeHtml(match.hostName)} · ${isBattle ? '팀당 구장비' : '참가비'} ${formatWon(match.fee)}</span></div>
     </div>
 
+    ${
+      match.description
+        ? `<div class="detail-panel detail-desc-box">
+            <h4>매치 안내</h4>
+            <p style="margin:0; color:var(--ink-secondary); line-height:1.55;">${escapeHtml(match.description)}</p>
+          </div>`
+        : ''
+    }
+
     <div class="detail-env-stack">
       <div id="detailVenueMapPanel" class="venue-map-panel hidden">
         <div id="detailLeafletMap" class="venue-leaflet-map"></div>
@@ -2825,9 +2950,8 @@ function renderMatchDetail(data) {
       ${interactiveSections.overviewAction || ''}
       ${pitchHtml}
       <div class="detail-panel">
-        <h4>매치 상태 흐름 및 안내</h4>
+        <h4>매치 상태 흐름</h4>
         ${flowHtml}
-        ${match.description ? `<p style="margin:12px 0 0; color:var(--ink-secondary);">${escapeHtml(match.description)}</p>` : ''}
       </div>
     </div>
 
@@ -2959,22 +3083,15 @@ function bindDetailEvents(match, geo) {
       showToast(msg);
       await syncCurrentUser();
       await loadAllOverview();
-      await openMatchDetail(match.id);
+      await openMatchDetail(match.id, null, { skipUserSync: true });
     } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); showToast(err.message, 'error'); }
   });
 
   document.getElementById('cancelMyPartBtn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const partId = Number(btn.dataset.partId);
-    if (btn.dataset.cancelPolicy === 'LATE') {
-      const confirmed = await openConfirmDialog({
-        title: '직전 취소 확인',
-        message: LATE_CANCEL_CONFIRM_MSG,
-        confirmText: '직전 취소',
-        tone: 'warn',
-      });
-      if (!confirmed) return;
-    }
+    const confirmed = await confirmParticipationCancel(btn.dataset.cancelPolicy, btn.dataset.partStatus);
+    if (!confirmed) return;
     const errBox = document.getElementById('detailActionError');
     errBox.classList.add('hidden');
     try {
@@ -2982,7 +3099,7 @@ function bindDetailEvents(match, geo) {
       showToast(formatCancelSuccessToast(res));
       await syncCurrentUser();
       await loadAllOverview();
-      await openMatchDetail(match.id);
+      await openMatchDetail(match.id, null, { skipUserSync: true });
     } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); showToast(err.message, 'error'); }
   });
 
@@ -3041,7 +3158,7 @@ function bindDetailEvents(match, geo) {
         const res = await api(`/api/participations/${btn.dataset.partId}/attendance`, { method: 'POST', body: { status: btn.dataset.status } });
         showToast(res.penaltyTriggered ? `${res.participant.name}님 노쇼 ${res.participant.noShowCount}회 누적 — 참가 제한 발동` : `${res.participant.name}님 기록 완료`);
         await syncCurrentUser();
-        await openMatchDetail(match.id);
+        await openMatchDetail(match.id, null, { skipUserSync: true });
       } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); showToast(err.message, 'error'); }
     });
   });
@@ -3191,7 +3308,7 @@ function bindDetailEvents(match, geo) {
         showToast(`🏆 ${res.nominee.name}님에게 오늘의 POM 투표 완료! (매너 온도 ${Number(res.nominee.mannerTemp).toFixed(1)}°C)`);
         await syncCurrentUser();
         await loadAllOverview();
-        await openMatchDetail(match.id, 'reviews');
+        await openMatchDetail(match.id, 'reviews', { skipUserSync: true });
       } catch (err) {
         if (errBox) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
         showToast(err.message, 'error');
@@ -4224,7 +4341,7 @@ function renderScheduleCardHtml(item, compact = false) {
   const cancelPolicy = item.cancelPolicy || 'NOT_ALLOWED';
   const canCancel = item.relation === 'PARTICIPANT' && cancelPolicy !== 'NOT_ALLOWED';
   const cancelBtnHtml = canCancel
-    ? `<button class="btn ${cancelPolicy === 'LATE' ? 'btn-warn' : 'btn-danger'} btn-sm mine-cancel-btn" data-part-id="${item.participationId}" data-cancel-policy="${cancelPolicy}">${cancelPolicy === 'LATE' ? '직전 취소' : '취소'}</button>`
+    ? `<button class="btn ${cancelPolicy === 'LATE' ? 'btn-warn' : 'btn-danger'} btn-sm mine-cancel-btn" data-part-id="${item.participationId}" data-cancel-policy="${cancelPolicy}" data-part-status="${item.participationStatus}">${cancelPolicy === 'LATE' ? '직전 취소' : '취소'}</button>`
     : '';
   const reviewBtnLabel = item.unreviewedCount > 0 ? `★ 평가 남기기 (${item.unreviewedCount})` : '★ 평가 · POM';
   const timeStr = `${formatDateTime(item.startTime)} ~ ${(item.endTime || '').slice(11, 16)}`;
@@ -4279,15 +4396,8 @@ function bindScheduleCardActions(container) {
   });
   container.querySelectorAll('.mine-cancel-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      if (btn.dataset.cancelPolicy === 'LATE') {
-        const confirmed = await openConfirmDialog({
-          title: '직전 취소 확인',
-          message: LATE_CANCEL_CONFIRM_MSG,
-          confirmText: '직전 취소',
-          tone: 'warn',
-        });
-        if (!confirmed) return;
-      }
+      const confirmed = await confirmParticipationCancel(btn.dataset.cancelPolicy, btn.dataset.partStatus);
+      if (!confirmed) return;
       try {
         const res = await api(`/api/participations/${btn.dataset.partId}/cancel`, { method: 'POST' });
         showToast(formatCancelSuccessToast(res));
@@ -4477,7 +4587,7 @@ async function loadAdminPanel() {
   try {
     const [{ users }, { teams }, { logs }] = await Promise.all([api('/api/users'), api('/api/teams'), api('/api/audit-logs')]);
     usersWrap.innerHTML = `<table><thead><tr><th>사용자</th><th>역할</th><th>매너 온도</th><th>노쇼</th><th>상태</th><th>조치</th></tr></thead><tbody>${users
-      .map((u) => `<tr><td><strong>${escapeHtml(u.name)}</strong><div class="muted">@${escapeHtml(u.username)}</div></td><td><span class="tag tag-neutral">${u.role}</span></td><td>${renderMannerBadge(u.mannerTemp)}</td><td class="num">${u.noShowCount}회</td><td>${u.penaltyActive ? '<span class="tag tag-rose">참가 제한</span>' : '<span class="tag tag-green">정상</span>'}</td><td>${u.noShowCount > 0 || u.penaltyActive ? `<button class="btn btn-outline btn-sm reset-user-btn" data-id="${u.id}" data-name="${escapeHtml(u.name)}">해제</button>` : `<span class="muted">-</span>`}</td></tr>`)
+      .map((u) => `<tr><td><strong>${escapeHtml(u.name)}</strong><div class="muted">@${escapeHtml(u.username)}</div></td><td><span class="tag tag-neutral">${ROLE_LABELS[u.role] || u.role}</span></td><td>${renderMannerBadge(u.mannerTemp)}</td><td class="num">${u.noShowCount}회</td><td>${u.penaltyActive ? '<span class="tag tag-rose">참가 제한</span>' : '<span class="tag tag-green">정상</span>'}</td><td>${u.noShowCount > 0 || u.penaltyActive ? `<button class="btn btn-outline btn-sm reset-user-btn" data-id="${u.id}" data-name="${escapeHtml(u.name)}">해제</button>` : `<span class="muted">-</span>`}</td></tr>`)
       .join('')}</tbody></table>`;
 
     teamsWrap.innerHTML = `<table><thead><tr><th>팀명</th><th>전적</th><th>팀 노쇼</th><th>상태</th><th>조치</th></tr></thead><tbody>${teams
@@ -4517,7 +4627,7 @@ async function loadAdminPanel() {
     });
 
     logsWrap.innerHTML = logs
-      .map((l) => `<div class="audit-row"><div class="audit-head"><span>#${l.id} · ${ACTION_LABELS[l.action] || l.action}</span><span class="muted num">${formatDateTime(l.createdAt)}</span></div><div class="muted">${escapeHtml(l.actorName)} (${l.actorRole})${l.matchId ? ` · 매치 #${l.matchId}` : ''}${l.targetUserName ? ` · 대상 ${escapeHtml(l.targetUserName)}` : ''}${l.targetTeamName ? ` · 팀 ${escapeHtml(l.targetTeamName)}` : ''}${l.toStatus ? ` · → ${formatAuditStatus(l.toStatus, l.action)}` : ''}</div>${l.reason ? `<div>${escapeHtml(l.reason)}</div>` : ''}</div>`)
+      .map((l) => `<div class="audit-row"><div class="audit-head"><span>#${l.id} · ${ACTION_LABELS[l.action] || l.action}</span><span class="muted num">${formatDateTime(l.createdAt)}</span></div><div class="muted">수행: ${escapeHtml(l.actorName)} (${ROLE_LABELS[l.actorRole] || l.actorRole})${l.matchId ? ` · 매치 #${l.matchId}` : ''}${formatAuditTargetUser(l)}${l.targetTeamName ? ` · 팀 ${escapeHtml(l.targetTeamName)}` : ''}${formatAuditTransition(l.fromStatus, l.toStatus, l.action)}</div>${l.reason ? `<div>${escapeHtml(l.reason)}</div>` : ''}</div>`)
       .join('');
   } catch (err) {
     usersWrap.innerHTML = `<div class="alert-error">${escapeHtml(err.message)}</div>`;
@@ -5126,7 +5236,7 @@ function bindEvents() {
         if (state.pendingInviteMatchId) {
           const reopenId = state.pendingInviteMatchId;
           state.pendingInviteMatchId = null;
-          await openMatchDetail(reopenId);
+          await openMatchDetail(reopenId, null, { skipUserSync: true });
         }
       }
     } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
@@ -5186,7 +5296,7 @@ async function init() {
   if (matchParam && /^\d+$/.test(matchParam)) {
     const matchId = Number(matchParam);
     if (!state.user) state.pendingInviteMatchId = matchId;
-    await openMatchDetail(matchId);
+    await openMatchDetail(matchId, null, { skipUserSync: true });
   }
 }
 

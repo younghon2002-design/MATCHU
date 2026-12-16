@@ -1875,6 +1875,26 @@ tbody tr:last-child td { border-bottom: none; }
   flex-wrap: wrap;
 }
 
+.edit-match-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.edit-match-form .edit-field-title {
+  flex: 1 1 200px;
+  min-width: 180px;
+}
+.edit-match-form .edit-field-num {
+  flex: 0 0 96px;
+}
+.edit-match-form .edit-field-fee {
+  flex: 0 0 116px;
+}
+.detail-desc-box {
+  margin: 0;
+}
+
 /* =========================================================
    RIGHT SLIDE-OVER DRAWER (MATCH DETAIL)
 ========================================================= */
