@@ -210,7 +210,7 @@ function syncCreateMatchMinDateTime() {
 const ACTION_LABELS = {
   CREATE_MATCH: '매치 개설', UPDATE_MATCH: '매치 수정', CLOSE_MATCH: '모집 확정', COMPLETE_MATCH: '경기 완료',
   CANCEL_MATCH: '매치 취소(비활성화)', JOIN_CONFIRMED: '용병 참가 확정', JOIN_WAITLISTED: '대기열 등록',
-  CANCEL_PARTICIPATION: '참가/대기 취소', LATE_CANCEL_PARTICIPATION: '직전 취소 (매너 -1.0°C)', AUTO_PROMOTE: '대기열 1순위 자동 승급', MARK_ATTENDED: '출석 체크',
+  CANCEL_PARTICIPATION: '참가/대기 취소', LATE_CANCEL_PARTICIPATION: '직전 취소 (매너 -1.0°C)', AUTO_PROMOTE: '대기열 자동 승급', MARK_ATTENDED: '출석 체크',
   MARK_NO_SHOW: '노쇼 기록', PENALTY_TRIGGERED: '개인 노쇼 페널티 발동', RESET_PENALTY: '관리자 개인 페널티 해제',
   ASSIGN_TEAMS: 'A/B 팀 균형 배정', SWAP_TEAM: '참가자 팀 변경', RECORD_SCORE: '스코어·팀 전적 반영',
   CREATE_TEAM: '팀 창단', SEND_CHALLENGE: '팀 대결 신청', WITHDRAW_CHALLENGE: '대결 신청 철회',
@@ -2467,6 +2467,9 @@ function renderMatchDetail(data) {
         </div>`;
     }
 
+    const teamById = new Map((state.teams || []).map((t) => [t.id, t]));
+    const homeTeamPenalized = Boolean(teamById.get(match.homeTeamId)?.penaltyActive);
+
     const challengesHtml =
       challenges.length === 0
         ? `<p class="subtext" style="margin:0;">아직 접수된 대결 신청이 없습니다.</p>`
@@ -2474,6 +2477,17 @@ function renderMatchDetail(data) {
             .map((c) => {
               const canAcceptReject = isHostOrAdmin && match.status === 'RECRUITING' && c.status === 'PENDING';
               const canWithdraw = state.user && c.requesterId === state.user.id && c.status === 'PENDING';
+              const challengerPenalized = Boolean(teamById.get(c.challengerTeamId)?.penaltyActive);
+              const acceptBlockedReason = recruitExpired
+                ? '모집 기간이 끝난 경기예요'
+                : matchStarted
+                  ? '이미 시작된 경기예요'
+                  : homeTeamPenalized
+                    ? '홈 팀이 페널티 제한 중이라 수락할 수 없어요'
+                    : challengerPenalized
+                      ? '도전 팀이 페널티 제한 중이라 수락할 수 없어요'
+                      : '';
+              const acceptDisabled = Boolean(acceptBlockedReason);
               return `
                 <div class="challenge-item ${c.status === 'ACCEPTED' ? 'accepted' : ''}">
                   <div class="challenge-top">
@@ -2493,9 +2507,9 @@ function renderMatchDetail(data) {
                       ? `<div class="action-row">
                           ${
                             canAcceptReject
-                              ? `<button class="btn btn-green btn-sm accept-ch-btn" data-ch-id="${c.id}" ${matchStarted || recruitExpired ? 'disabled' : ''}>대결 수락 (타 신청 자동 거절)</button>
+                              ? `<button class="btn btn-green btn-sm accept-ch-btn" data-ch-id="${c.id}" ${acceptDisabled ? 'disabled' : ''}>대결 수락 (타 신청 자동 거절)</button>
                                  <button class="btn btn-danger btn-sm reject-ch-btn" data-ch-id="${c.id}" data-team-name="${escapeHtml(c.challengerTeamName)}">거절</button>
-                                 ${recruitExpired ? `<span class="muted lock-reason">모집 기간이 끝난 경기예요</span>` : matchStarted ? `<span class="muted lock-reason">이미 시작된 경기예요</span>` : ''}`
+                                 ${acceptBlockedReason ? `<span class="muted lock-reason">${acceptBlockedReason}</span>` : ''}`
                               : ''
                           }
                           ${canWithdraw ? `<button class="btn btn-outline btn-sm withdraw-ch-btn" data-ch-id="${c.id}">신청 철회</button>` : ''}
@@ -2509,7 +2523,7 @@ function renderMatchDetail(data) {
     interactiveSections = {
       overviewAction: challengeActionHtml,
       rosterTitle: `대결 신청함 (${challenges.length}건)`,
-      rosterBody: `<div class="detail-panel"><h4>대결 신청함 (${challenges.length}건)</h4>${challengesHtml}</div>`,
+      rosterBody: `<div class="detail-panel"><h4>대결 신청함 (${challenges.length}건)</h4><div id="challengeActionError" class="alert-error hidden" style="margin-bottom:10px;"></div>${challengesHtml}</div>`,
       manageBody: battleHostHtml,
     };
   } else {
@@ -2562,6 +2576,11 @@ function renderMatchDetail(data) {
             ? `${MATCH_STATUS_LABELS[match.status] || match.status} 상태라 신청할 수 없어요`
             : '';
 
+      const penaltyWaitlistNoticeHtml =
+        myParticipation && state.user.penaltyActive && myParticipation.status === 'WAITLISTED'
+          ? `<p class="lock-notice" style="margin:10px 0 0;">노쇼 페널티가 풀리기 전까지 자동 승급 대상에서 제외돼요.</p>`
+          : '';
+
       playerSectionHtml = `
         <div class="detail-panel">
           <h4>내 참가 신청 · 초대 코드 합류</h4>
@@ -2576,6 +2595,7 @@ function renderMatchDetail(data) {
                   <span class="muted">포지션 ${escapeHtml(POSITION_FULL_LABELS[myParticipation.position] || myParticipation.position)}</span>
                   ${cancelControlHtml}
                 </div>
+                ${penaltyWaitlistNoticeHtml}
                 ${
                   myParticipation.partyCode && isActiveParticipation && isOpenForJoin && !matchStarted
                     ? `<div class="invite-banner">
@@ -2613,6 +2633,7 @@ function renderMatchDetail(data) {
         </div>`;
     }
 
+    const hasAttendanceRecord = (participations || []).some((p) => p.status === 'ATTENDED' || p.status === 'NO_SHOW');
     let hostSectionHtml = '';
     if (isHostOrAdmin) {
       hostSectionHtml = `
@@ -2649,10 +2670,12 @@ function renderMatchDetail(data) {
           }
           ${
             ['RECRUITING', 'FULL', 'CLOSED'].includes(match.status)
-              ? `<form id="cancelMatchForm" class="action-row">
-                  <input name="reason" class="input" style="flex:1; min-width:220px;" required minlength="5" maxlength="200" placeholder="매치 취소(비활성화) 사유 입력 (5자 이상)" />
-                  <button type="submit" class="btn btn-danger btn-sm">매치 취소</button>
-                </form>`
+              ? hasAttendanceRecord
+                ? `<p class="lock-notice" style="margin:0;">출석·노쇼 기록이 있어서 매치를 취소할 수 없어요. 남은 출석 체크 후 완료 처리해 주세요.</p>`
+                : `<form id="cancelMatchForm" class="action-row">
+                    <input name="reason" class="input" style="flex:1; min-width:220px;" required minlength="5" maxlength="200" placeholder="매치 취소(비활성화) 사유 입력 (5자 이상)" />
+                    <button type="submit" class="btn btn-danger btn-sm">매치 취소</button>
+                  </form>`
               : `<p class="subtext" style="margin:0;">종료된 매치(${match.status})는 감사 기록으로 보존됩니다.</p>`
           }
         </div>`;
@@ -2696,7 +2719,7 @@ function renderMatchDetail(data) {
 
     const attendanceRuleNoticeHtml =
       isHostOrAdmin && !['COMPLETED', 'CANCELLED'].includes(match.status)
-        ? `<p class="lock-notice" style="margin:0 0 10px;">출석 체크는 경기 시작 5분 전부터, 노쇼 기록은 경기 시작 이후에 할 수 있어요.</p>`
+        ? `<p class="lock-notice" style="margin:0 0 10px;">출석 체크는 경기 시작 5분 전부터, 노쇼 기록은 경기 시작 이후에 할 수 있어요. 첫 출석·노쇼 기록부터는 매치를 취소할 수 없어요.</p>`
         : '';
 
     interactiveSections = {
@@ -3075,7 +3098,7 @@ function bindDetailEvents(match, geo) {
 
   document.querySelectorAll('.accept-ch-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const errBox = document.getElementById('hostActionError');
+      const errBox = document.getElementById('challengeActionError') || document.getElementById('hostActionError');
       errBox?.classList.add('hidden');
       try {
         const res = await api(`/api/challenges/${btn.dataset.chId}/accept`, { method: 'POST' });
