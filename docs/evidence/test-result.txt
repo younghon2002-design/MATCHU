@@ -1,0 +1,187 @@
+﻿
+> matchup-futsal-service@1.0.0 test
+> node --test tests/*.test.js
+
+✔ T01: 회원가입, 비밀번호 해시 저장, 중복 가입 차단 및 로그인/인증 검사 (1041.1909ms)
+✔ T02: 역할·소유권 접근 권한 검사 (매치 개설·수정·마감·셀프 참가 금지) (942.0812ms)
+✔ T03: 정원 마감, 대기열 등록, 확정자 취소 시 FIFO 자동 승급 및 정원 복구 (1073.6551ms)
+✔ T04: 중복 요청(연속 2회), 시간대 중복(TIME_CONFLICT), 노쇼 페널티 차단 (929.2431ms)
+✔ T05: 모집 확정(CLOSED), 출석·노쇼 기록 → 노쇼 2회 자동 페널티 발동 → 경기 완료 및 관리자 해제 (1102.2776ms)
+✔ T06: 매치 취소(비활성화) 시 참가자 일괄 해제 및 시간표 복구 + 정원 증원 시 자동 승급 (969.0555ms)
+[Unexpected Error] Error: Injected failure during AUTO_PROMOTE
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:700:18
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.cancelParticipation (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:645:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:384:22
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+[Unexpected Error] Error: Injected failure during PENALTY_TRIGGERED
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1180:18
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.recordAttendance (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1137:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:394:22
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+✔ T07: 트랜잭션 실패 주입(Fault Injection) — 자동 승급 및 노쇼 페널티 중간 오류 시 전체 롤백 검증 (901.8536ms)
+✔ T08: 서버 재시작 영속성 및 OpenAPI/Health 엔드포인트 확인 (976.2819ms)
+✔ T09: 입력값 경계 검증 (종료<=시작, 정원 범위 초과, 음수 참가비, 잘못된 ID) (841.1674ms)
+[Unexpected Error] Error: Injected failure during CANCEL_MATCH
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1379:14
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.cancelMatch (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1340:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:324:22
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+✔ T10: 매치 취소(비활성화) 도중 감사 로그 오류 주입 시 전체 롤백 검증 (853.4929ms)
+✔ T11: 팀(크루) 창단, 중복 팀명 차단, 가입·탈퇴 및 팀장 탈퇴 금지 (934.34ms)
+✔ T12: 용병 매치 포지션 균형 A/B 팀 배정, 수동 팀 스왑 및 스코어 기록 완료 (1068.0975ms)
+✔ T13: 팀 대결 신청 권한·셀프 대결 금지·페널티 팀 차단·팀 시간 중복 차단 (1109.7091ms)
+✔ T14: 팀 대결 수락(타 신청 자동 거절) → 스코어 반영 전적 갱신 & 원정 노쇼 페널티/해제 (1013.1681ms)
+[Unexpected Error] Error: Injected failure during AUTO_REJECT_CHALLENGE
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1048:16
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.acceptChallenge (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:980:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:411:22
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+✔ T15: 팀 대결 수락 중 AUTO_REJECT_CHALLENGE 실패 주입 시 전체 롤백 검증 (975.1576ms)
+✔ T16: 용병 이력서(FA 프로필) 등록·수정·일시중지 및 페널티 계정 공개 차단 (990.4774ms)
+✔ T17: 스카우트 제안 발송(매치 초대·팀 영입), 권한·중복 차단 및 수락 시 자동 확정/합류 (1017.8179ms)
+[Unexpected Error] Error: Injected failure during scout accept JOIN_CONFIRMED
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1666:16
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.acceptScoutOffer (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1599:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:455:22
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+✔ T18: 스카우트 매치 초대 수락 도중 오류 주입 시 제안·참가·정원 전체 롤백 검증 (1002.322ms)
+✔ T19: 종목별 맞춤 포지션 검증 (농구 PG/C 허용·GK 거절, 풋살 PIVO 허용·PG 거절, 배드민턴 FRONT 허용) (1007.6789ms)
+✔ T20: 초대 코드 합류 방식 친구 그룹(최대 3인), PARTY_FULL·페널티 차단, friendUsernames 거절 및 같은 팀 우선 배정 (1546.9451ms)
+[Unexpected Error] Error: Injected failure during party code join audit
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:624:14
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.joinMatch (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:519:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:355:28
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+✔ T21: 초대 코드 합류 도중 감사 로그 오류 주입 시 참가·정원 롤백 검증 (925.9237ms)
+✔ T22: 배포 환경 JWT_SECRET 필수·길이(32자+) 검사 및 프론트엔드 평문 비밀번호 미포함 검증 (2.0826ms)
+✔ T23: 경기 후 선수 평가(실력/매너 태그·한 줄 코멘트), POM 투표, 권한·중복 차단 및 매너 온도/스카우트 연동 검증 (1162.3779ms)
+[Unexpected Error] Error: Injected failure during review/pom audit
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1870:14
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.submitPlayerReview (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1815:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:342:28
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+[Unexpected Error] Error: Injected failure during review/pom audit
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1939:14
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.voteMatchPom (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:1897:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:348:28
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+✔ T24: 선수 평가·POM 투표 도중 감사 로그 오류 주입 시 리뷰·투표·매너 온도 전체 롤백 검증 (964.4428ms)
+✔ T25: 통합 일정 API(/api/schedule/mine) — 용병 참가·호스트 운영·소속 팀 대결 통합 및 미평가 카운트 검증 (928.4847ms)
+✔ T26: 종목이 일치하는 팀 기준 팀 대결 최소 로스터 인원 검사 (풋살 5명·축구 9명·배드민턴 2명) 및 수락 시점 재검사 (1474.9226ms)
+✔ T27: 팀 대결(TEAM_BATTLE) 완료 후 소속 멤버 간 선수 평가·POM 투표, 제3자 403 차단 및 부전승 평가 차단 (1141.0525ms)
+✔ T28: 인앱 알림 센터(/api/notifications), 팀 로스터 상세(/api/teams/:id) 및 선수 평판 프로필 조회 검증 (996.2912ms)
+✔ T29: 외부 날씨 API 프록시(/api/matches/:id/weather) 정상 매핑·TTL 캐시·장애 격리(Fallback) 및 구장 검색 검증 (806.5783ms)
+✔ T30: 홈 화면용 주간·현재 날씨 프록시(/api/weather/forecast) 정상 매핑, TTL 캐시 히트 및 Fallback 격리 검증 (1511.6476ms)
+✔ T31: 종목(sport) 일관성 — 팀 종목과 다른 대결 개설·신청 409 SPORT_MISMATCH, 참가자 있는 매치 종목 변경 409 SPORT_CHANGE_FORBIDDEN (1051.4049ms)
+✔ T32: 경기 시각 규칙 — 과거 개설 400, 시작 이후 신청·대결·수정 409, 출석 5분 전·노쇼 시작 시각부터, 시작 전 완료 409 (1360.1682ms)
+✔ T33: 직전 취소 — 8시간 전 일반 취소, 8시간 이내 LATE_CANCELLED(매너 -1.0°C), 늦은 자동 승급자 예외, 대기자 취소, 시작 후 409 (1469.3221ms)
+[Unexpected Error] Error: Injected failure during late cancel AUTO_PROMOTE
+    at Object.insertAuditLog (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/repository.js:872:10)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:700:18
+    at withTransaction (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:185:22)
+    at Object.cancelParticipation (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/match-service.js:645:14)
+    at file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/app.js:384:22
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13)
+    at requireAuth (file:///C:/Users/ADMIN/Desktop/%EC%9B%B9%EC%84%A4%20%ED%85%80%ED%94%84/matchup/src/auth.js:158:14)
+    at Layer.handleRequest (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\layer.js:169:33)
+    at next (C:\Users\ADMIN\Desktop\웹설 텀프\matchup\node_modules\router\lib\route.js:163:13) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+✔ T34: 직전 취소 도중 AUTO_PROMOTE 감사 로그 오류 주입 시 상태·매너 온도·대기열·정원 전체 롤백 검증 (1134.1577ms)
+✔ T35: 시드 상대 날짜 — 기준 시각이 달라도 과거(#4·#6·#7)·미래(모집 중·정원 마감) 배치, #1·#2 시간 겹침, 기록 시각 인과 유지 (2407.5048ms)
+✔ T36: 모집 기간 종료 — 시작 시각이 지난 모집 매치는 기본·상태 필터 목록에서 빠지고(mine=true 제외) recruitExpired로 표시, DB 상태 유지·호스트 처리 가능 (1032.1639ms)
+✔ T37: 표시 상태(displayStatus)와 다가오는/지난 경기 목록 분리 — 경기 시각에 따라 CLOSED→IN_PROGRESS→AWAITING_RESULT, DB 상태 유지, scope=upcoming|past (1236.5699ms)
+✔ T38: 출석·노쇼 기록이 있는 매치는 취소 금지 — 409 ATTENDANCE_RECORDED, 매치·참가·노쇼 횟수·매너 온도 유지, 기록 없는 CLOSED 매치는 취소 가능 (1123.119ms)
+✔ T39: 페널티가 있는 대기자는 자동 승급에서 제외 — 취소 승급·정원 증원 승급 모두 건너뛰고 WAITLISTED 유지, 페널티가 풀리면 다시 승급 대상 (1182.6215ms)
+✔ T40: 팀 대결 수락 시 양 팀 페널티 재검사 — 신청 뒤 페널티를 받은 도전 팀·홈 팀 모두 403 TEAM_PENALTY_RESTRICTED, 신청 PENDING·매치 RECRUITING 유지 (861.8182ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 43487.7381
