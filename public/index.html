@@ -823,6 +823,33 @@
     </div>
   </div>
 
+  <!-- MODAL: SHARED CONFIRM / REASON / COPY DIALOG -->
+  <div id="appDialogModal" class="modal-backdrop modal-topmost hidden" role="dialog" aria-modal="true" aria-labelledby="appDialogTitle">
+    <div class="modal-sheet modal-sm">
+      <div class="modal-head">
+        <h3 id="appDialogTitle">확인</h3>
+        <button type="button" class="btn-close" id="closeAppDialogModal" aria-label="닫기">
+          <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form id="appDialogForm" class="stack" novalidate>
+        <p id="appDialogMessage" class="subtext app-dialog-message"></p>
+        <div id="appDialogInputWrap" class="hidden">
+          <input id="appDialogInput" class="input" type="text" autocomplete="off" />
+        </div>
+        <div id="appDialogCopyWrap" class="app-dialog-copy-row hidden">
+          <input id="appDialogCopyInput" class="input num" type="text" readonly />
+          <button type="button" id="appDialogCopyBtn" class="btn btn-outline btn-sm">복사</button>
+        </div>
+        <div id="appDialogError" class="alert-error hidden"></div>
+        <div class="app-dialog-actions">
+          <button type="button" id="appDialogCancelBtn" class="btn btn-outline">취소</button>
+          <button type="submit" id="appDialogConfirmBtn" class="btn btn-dark">확인</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script type="module" src="/app.js"></script>
 </body>

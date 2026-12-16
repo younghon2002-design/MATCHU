@@ -1850,6 +1850,31 @@ tbody tr:last-child td { border-bottom: none; }
 .modal-md { max-width: 560px; }
 .modal-xl { max-width: 880px; }
 
+.app-dialog-message {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 0.88rem;
+  line-height: 1.55;
+  white-space: pre-line;
+  word-break: keep-all;
+}
+.app-dialog-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app-dialog-copy-row .input {
+  flex: 1;
+  min-width: 0;
+}
+.app-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
 /* =========================================================
    RIGHT SLIDE-OVER DRAWER (MATCH DETAIL)
 ========================================================= */

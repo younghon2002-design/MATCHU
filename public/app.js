@@ -320,8 +320,142 @@ function syncModalScrollLock() {
     'offersInboxModal',
     'teamDetailModal',
     'playerRepModal',
+    'appDialogModal',
   ].some((id) => !document.getElementById(id)?.classList.contains('hidden'));
   document.body.classList.toggle('modal-open', anyOpen);
+}
+
+let activeAppDialog = null;
+
+function finishAppDialog(result) {
+  const current = activeAppDialog;
+  if (!current) return;
+  activeAppDialog = null;
+  document.getElementById('appDialogModal')?.classList.add('hidden');
+  document.getElementById('appDialogError')?.classList.add('hidden');
+  syncModalScrollLock();
+  current.resolve(result);
+}
+
+function cancelActiveAppDialog() {
+  if (!activeAppDialog) return;
+  finishAppDialog(activeAppDialog.cancelValue);
+}
+
+function openAppDialog({
+  mode = 'confirm',
+  title = '확인',
+  message = '',
+  confirmText = '확인',
+  cancelText = '취소',
+  tone = 'dark',
+  placeholder = '',
+  defaultValue = '',
+  minLength = 5,
+  maxLength = 200,
+  copyUrl = '',
+} = {}) {
+  if (activeAppDialog) {
+    return Promise.resolve(mode === 'reason' ? null : false);
+  }
+  const modal = document.getElementById('appDialogModal');
+  const titleEl = document.getElementById('appDialogTitle');
+  const msgEl = document.getElementById('appDialogMessage');
+  const inputWrap = document.getElementById('appDialogInputWrap');
+  const inputEl = document.getElementById('appDialogInput');
+  const copyWrap = document.getElementById('appDialogCopyWrap');
+  const copyInput = document.getElementById('appDialogCopyInput');
+  const errEl = document.getElementById('appDialogError');
+  const cancelBtn = document.getElementById('appDialogCancelBtn');
+  const confirmBtn = document.getElementById('appDialogConfirmBtn');
+  if (!modal || !titleEl || !msgEl || !confirmBtn) {
+    return Promise.resolve(mode === 'reason' ? null : false);
+  }
+
+  closeAllPopovers();
+  titleEl.textContent = title;
+  msgEl.textContent = message;
+  msgEl.classList.toggle('hidden', !message);
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+
+  inputWrap.classList.toggle('hidden', mode !== 'reason');
+  copyWrap.classList.toggle('hidden', mode !== 'copy');
+  cancelBtn.classList.toggle('hidden', mode === 'copy');
+
+  if (mode === 'reason') {
+    inputEl.value = defaultValue;
+    inputEl.placeholder = placeholder;
+    inputEl.maxLength = maxLength;
+  } else if (mode === 'copy') {
+    copyInput.value = copyUrl;
+  }
+
+  const toneClass = tone === 'danger' ? 'btn-danger' : tone === 'warn' ? 'btn-warn' : 'btn-dark';
+  confirmBtn.className = `btn ${toneClass}`;
+  confirmBtn.textContent = confirmText;
+  cancelBtn.textContent = cancelText;
+
+  modal.classList.remove('hidden');
+  syncModalScrollLock();
+
+  return new Promise((resolve) => {
+    activeAppDialog = {
+      mode,
+      minLength,
+      maxLength,
+      cancelValue: mode === 'reason' ? null : false,
+      resolve,
+    };
+    setTimeout(() => {
+      if (mode === 'reason') {
+        inputEl.focus();
+        inputEl.select();
+      } else if (mode === 'copy') {
+        copyInput.focus();
+        copyInput.select();
+      } else {
+        confirmBtn.focus();
+      }
+    }, 30);
+  });
+}
+
+function openConfirmDialog({ title = '확인', message = '', confirmText = '확인', cancelText = '취소', tone = 'dark' } = {}) {
+  return openAppDialog({ mode: 'confirm', title, message, confirmText, cancelText, tone });
+}
+
+function openReasonDialog({
+  title = '사유 입력',
+  message = '',
+  placeholder = '',
+  defaultValue = '',
+  confirmText = '확인',
+  cancelText = '취소',
+  tone = 'dark',
+  minLength = 5,
+  maxLength = 200,
+} = {}) {
+  return openAppDialog({
+    mode: 'reason',
+    title,
+    message,
+    placeholder,
+    defaultValue,
+    confirmText,
+    cancelText,
+    tone,
+    minLength,
+    maxLength,
+  });
+}
+
+function openLinkCopyDialog({
+  title = '초대 링크 공유',
+  message = '친구에게 아래 초대 링크를 복사해 공유해 주세요.',
+  url = '',
+} = {}) {
+  return openAppDialog({ mode: 'copy', title, message, confirmText: '닫기', tone: 'dark', copyUrl: url });
 }
 
 function closeAllPopovers() {
@@ -2769,7 +2903,11 @@ function bindDetailEvents(match, geo) {
       await navigator.clipboard.writeText(inviteUrl);
       showToast(`초대 링크가 복사되었습니다! (코드: ${partyCode})`);
     } catch {
-      window.prompt('친구에게 아래 초대 링크를 복사해 공유하세요:', inviteUrl);
+      await openLinkCopyDialog({
+        title: '초대 링크 공유',
+        message: '친구에게 아래 초대 링크를 복사해 공유해 주세요.',
+        url: inviteUrl,
+      });
     }
   });
 
@@ -2805,7 +2943,15 @@ function bindDetailEvents(match, geo) {
   document.getElementById('cancelMyPartBtn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const partId = Number(btn.dataset.partId);
-    if (btn.dataset.cancelPolicy === 'LATE' && !window.confirm(LATE_CANCEL_CONFIRM_MSG)) return;
+    if (btn.dataset.cancelPolicy === 'LATE') {
+      const confirmed = await openConfirmDialog({
+        title: '직전 취소 확인',
+        message: LATE_CANCEL_CONFIRM_MSG,
+        confirmText: '직전 취소',
+        tone: 'warn',
+      });
+      if (!confirmed) return;
+    }
     const errBox = document.getElementById('detailActionError');
     errBox.classList.add('hidden');
     try {
@@ -2896,10 +3042,18 @@ function bindDetailEvents(match, geo) {
   document.getElementById('cancelMatchForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
+    const reason = String(fd.get('reason') || '').trim();
     const errBox = document.getElementById('hostActionError');
     errBox.classList.add('hidden');
+    const confirmed = await openConfirmDialog({
+      title: '매치 취소 확인',
+      message: '매치를 취소하면 참가자와 대기자가 모두 취소 처리되고 되돌릴 수 없어요. 취소할까요?',
+      confirmText: '매치 취소',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
-      await api(`/api/matches/${match.id}/cancel`, { method: 'POST', body: { reason: fd.get('reason') } });
+      await api(`/api/matches/${match.id}/cancel`, { method: 'POST', body: { reason } });
       showToast('매치가 취소되었습니다.');
       await loadAllOverview();
       await openMatchDetail(match.id);
@@ -2934,7 +3088,16 @@ function bindDetailEvents(match, geo) {
 
   document.querySelectorAll('.reject-ch-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const reason = window.prompt(`${btn.dataset.teamName} 팀 대결 거절 사유(5자 이상):`, '일정 및 실력 수준이 맞지 않아 거절합니다.');
+      const reason = await openReasonDialog({
+        title: '대결 신청 거절',
+        message: `${btn.dataset.teamName} 팀의 대결 신청을 거절할 사유를 입력해 주세요.`,
+        placeholder: '거절 사유를 입력해 주세요 (5자 이상)',
+        defaultValue: '일정 및 실력 수준이 맞지 않아 거절합니다.',
+        confirmText: '거절하기',
+        tone: 'danger',
+        minLength: 5,
+        maxLength: 200,
+      });
       if (!reason) return;
       try {
         await api(`/api/challenges/${btn.dataset.chId}/reject`, { method: 'POST', body: { reason } });
@@ -4093,7 +4256,15 @@ function bindScheduleCardActions(container) {
   });
   container.querySelectorAll('.mine-cancel-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      if (btn.dataset.cancelPolicy === 'LATE' && !window.confirm(LATE_CANCEL_CONFIRM_MSG)) return;
+      if (btn.dataset.cancelPolicy === 'LATE') {
+        const confirmed = await openConfirmDialog({
+          title: '직전 취소 확인',
+          message: LATE_CANCEL_CONFIRM_MSG,
+          confirmText: '직전 취소',
+          tone: 'warn',
+        });
+        if (!confirmed) return;
+      }
       try {
         const res = await api(`/api/participations/${btn.dataset.partId}/cancel`, { method: 'POST' });
         showToast(formatCancelSuccessToast(res));
@@ -4292,7 +4463,15 @@ async function loadAdminPanel() {
 
     usersWrap.querySelectorAll('.reset-user-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const reason = window.prompt(`${btn.dataset.name}님 페널티 해제 사유(5자 이상):`, '사유 소명 확인 후 페널티 해제');
+        const reason = await openReasonDialog({
+          title: '개인 페널티 해제',
+          message: `${btn.dataset.name}님의 노쇼 페널티 해제 사유를 입력해 주세요.`,
+          placeholder: '해제 사유를 입력해 주세요 (5자 이상)',
+          defaultValue: '사유 소명 확인 후 페널티 해제',
+          confirmText: '해제하기',
+          minLength: 5,
+          maxLength: 200,
+        });
         if (!reason) return;
         try { await api(`/api/users/${btn.dataset.id}/reset-penalty`, { method: 'POST', body: { reason } }); showToast('페널티 해제 완료'); await loadAdminPanel(); } catch (err) { showToast(err.message, 'error'); }
       });
@@ -4300,7 +4479,15 @@ async function loadAdminPanel() {
 
     teamsWrap.querySelectorAll('.reset-team-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const reason = window.prompt(`${btn.dataset.name} 팀 페널티 해제 사유(5자 이상):`, '팀 소명 확인 후 대결 제한 해제');
+        const reason = await openReasonDialog({
+          title: '팀 페널티 해제',
+          message: `${btn.dataset.name} 팀의 대결 제한 해제 사유를 입력해 주세요.`,
+          placeholder: '해제 사유를 입력해 주세요 (5자 이상)',
+          defaultValue: '팀 소명 확인 후 대결 제한 해제',
+          confirmText: '해제하기',
+          minLength: 5,
+          maxLength: 200,
+        });
         if (!reason) return;
         try { await api(`/api/teams/${btn.dataset.id}/reset-penalty`, { method: 'POST', body: { reason } }); showToast('팀 페널티 해제 완료'); await loadAdminPanel(); } catch (err) { showToast(err.message, 'error'); }
       });
@@ -4438,6 +4625,49 @@ function bindEvents() {
   document.getElementById('closePlayerRepModal')?.addEventListener('click', closePlayerRepModal);
   document.getElementById('playerRepModal')?.addEventListener('click', (e) => { if (e.target.id === 'playerRepModal') closePlayerRepModal(); });
 
+  document.getElementById('closeAppDialogModal')?.addEventListener('click', cancelActiveAppDialog);
+  document.getElementById('appDialogCancelBtn')?.addEventListener('click', cancelActiveAppDialog);
+  document.getElementById('appDialogModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'appDialogModal') cancelActiveAppDialog();
+  });
+  document.getElementById('appDialogCopyBtn')?.addEventListener('click', async () => {
+    const input = document.getElementById('appDialogCopyInput');
+    if (!input) return;
+    try {
+      await navigator.clipboard.writeText(input.value);
+      showToast('초대 링크가 복사되었습니다.');
+    } catch {
+      input.focus();
+      input.select();
+      document.execCommand?.('copy');
+      showToast('초대 링크를 선택했어요. Ctrl+C로 복사해 주세요.');
+    }
+  });
+  document.getElementById('appDialogForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!activeAppDialog) return;
+    if (activeAppDialog.mode === 'reason') {
+      const inputEl = document.getElementById('appDialogInput');
+      const errEl = document.getElementById('appDialogError');
+      const val = String(inputEl?.value || '').trim();
+      if (val.length < activeAppDialog.minLength) {
+        errEl.textContent = `${activeAppDialog.minLength}자 이상 입력해 주세요.`;
+        errEl.classList.remove('hidden');
+        inputEl?.focus();
+        return;
+      }
+      if (val.length > activeAppDialog.maxLength) {
+        errEl.textContent = `${activeAppDialog.maxLength}자 이하로 입력해 주세요.`;
+        errEl.classList.remove('hidden');
+        inputEl?.focus();
+        return;
+      }
+      finishAppDialog(val);
+      return;
+    }
+    finishAppDialog(true);
+  });
+
   // Global delegation for clickable player names anywhere in the app
   document.addEventListener('click', (e) => {
     const playerBtn = e.target.closest('.player-link-btn[data-user-id]');
@@ -4501,6 +4731,7 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (activeAppDialog) { cancelActiveAppDialog(); return; }
     closeAllPopovers();
     if (!document.getElementById('playerRepModal')?.classList.contains('hidden')) { closePlayerRepModal(); return; }
     if (!document.getElementById('teamDetailModal')?.classList.contains('hidden')) { closeTeamDetailModal(); return; }
