@@ -2678,3 +2678,81 @@ test('T37: 표시 상태(displayStatus)와 다가오는/지난 경기 목록 분
     await ctx.close();
   }
 });
+
+test('T38: 출석·노쇼 기록이 있는 매치는 취소 금지 — 409 ATTENDANCE_RECORDED, 매치·참가·노쇼 횟수·매너 온도 유지, 기록 없는 CLOSED 매치는 취소 가능', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1');
+    const p1 = await ctx.login('player1');
+    const p2 = await ctx.login('player2');
+    const p3 = await ctx.login('player3');
+    const createMatch = async (title, startTime, endTime) => {
+      const res = await ctx.req('POST', '/api/matches', {
+        token: host1.accessToken,
+        body: { title, sport: 'FUTSAL', location: '전북대 대운동장', startTime, endTime, fee: 5000, maxPlayers: 10 },
+      });
+      assert.equal(res.status, 201, JSON.stringify(res.data));
+      return res.data.match.id;
+    };
+    const join = async (matchId, player) => {
+      const res = await ctx.req('POST', `/api/matches/${matchId}/participations`, { token: player.accessToken });
+      assert.equal(res.status, 201, JSON.stringify(res.data));
+      return res.data.participation.id;
+    };
+    const snapshot = (matchId) => ({
+      match: ctx.db.prepare('SELECT status, confirmed_count FROM matches WHERE id = ?').get(matchId),
+      participations: ctx.db
+        .prepare(`
+          SELECT p.id, p.status, u.username, u.no_show_count, u.manner_temp, u.penalty_active
+          FROM participations p JOIN users u ON u.id = p.user_id
+          WHERE p.match_id = ? ORDER BY p.id
+        `)
+        .all(matchId),
+    });
+
+    // 1. 용병 매치에 2명 확정 → 모집 확정 → 시작 시각 → 1명 NO_SHOW 기록
+    const matchId = await createMatch('출석 기록 후 취소 금지 테스트', '2026-12-30T19:00', '2026-12-30T21:00');
+    await join(matchId, p1);
+    const p2PartId = await join(matchId, p2);
+    const closed = await ctx.req('POST', `/api/matches/${matchId}/close`, { token: host1.accessToken });
+    assert.equal(closed.status, 200);
+    await ctx.setNowFromMatch(matchId, 0);
+    const noShow = await ctx.req('POST', `/api/participations/${p2PartId}/attendance`, {
+      token: host1.accessToken,
+      body: { status: 'NO_SHOW' },
+    });
+    assert.equal(noShow.status, 200);
+    const before = snapshot(matchId);
+    assert.equal(before.match.status, 'CLOSED');
+    assert.deepEqual(before.participations.map((p) => [p.username, p.status]), [['player1', 'CONFIRMED'], ['player2', 'NO_SHOW']]);
+
+    // 2. 매치 취소 시도 → 409 ATTENDANCE_RECORDED
+    const cancelAttempt = await ctx.req('POST', `/api/matches/${matchId}/cancel`, {
+      token: host1.accessToken,
+      body: { reason: '노쇼가 나와서 경기를 취소합니다' },
+    });
+    assert.equal(cancelAttempt.status, 409);
+    assert.equal(cancelAttempt.data.error.code, 'ATTENDANCE_RECORDED');
+    assert.equal(
+      cancelAttempt.data.error.message,
+      '출석·노쇼 기록이 있는 매치는 취소할 수 없습니다. 남은 출석 체크 후 완료 처리해주세요.',
+    );
+
+    // 3. 매치 CLOSED 유지, 참가 상태·노쇼 횟수·매너 온도·페널티 그대로
+    assert.deepEqual(snapshot(matchId), before);
+
+    // 4. 출석 기록이 없는 CLOSED 매치는 지금처럼 취소 200
+    const cleanId = await createMatch('출석 기록 없는 확정 매치', '2026-12-31T19:00', '2026-12-31T21:00');
+    await join(cleanId, p3);
+    assert.equal((await ctx.req('POST', `/api/matches/${cleanId}/close`, { token: host1.accessToken })).status, 200);
+    const cancelled = await ctx.req('POST', `/api/matches/${cleanId}/cancel`, {
+      token: host1.accessToken,
+      body: { reason: '구장 사정으로 경기를 취소합니다' },
+    });
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.data.match.status, 'CANCELLED');
+    assert.equal(cancelled.data.affectedParticipants, 1);
+  } finally {
+    await ctx.close();
+  }
+});

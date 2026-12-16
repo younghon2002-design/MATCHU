@@ -1334,6 +1334,17 @@ export function createMatchService(
         if (match.status === 'COMPLETED' || match.status === 'CANCELLED') {
           throw conflict('INVALID_STATE', '이미 완료되었거나 취소된 매치는 다시 취소할 수 없습니다.');
         }
+        // 취소는 CONFIRMED·WAITLISTED만 정리하므로, 출석·노쇼 기록이 있으면 취소된 경기의 노쇼 횟수·페널티가 남는다.
+        // 기록이 하나라도 있으면 취소 대신 남은 출석 체크 후 완료 처리하도록 막는다.
+        const hasAttendanceRecord = repo
+          .listParticipationsByMatch(matchId)
+          .some((p) => p.status === 'ATTENDED' || p.status === 'NO_SHOW');
+        if (hasAttendanceRecord) {
+          throw conflict(
+            'ATTENDANCE_RECORDED',
+            '출석·노쇼 기록이 있는 매치는 취소할 수 없습니다. 남은 출석 체크 후 완료 처리해주세요.'
+          );
+        }
 
         const affectedCount = repo.bulkUpdateMatchParticipations(
           matchId,
