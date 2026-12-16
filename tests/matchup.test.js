@@ -2828,3 +2828,52 @@ test('T39: 페널티가 있는 대기자는 자동 승급에서 제외 — 취�
     await ctx.close();
   }
 });
+
+test('T40: 팀 대결 수락 시 양 팀 페널티 재검사 — 신청 뒤 페널티를 받은 도전 팀·홈 팀 모두 403 TEAM_PENALTY_RESTRICTED, 신청 PENDING·매치 RECRUITING 유지', async () => {
+  const ctx = await startTestServer();
+  try {
+    const host1 = await ctx.login('host1'); // 매치 #5 홈 팀 팀장
+    const m5 = await ctx.req('GET', '/api/matches/5');
+    assert.equal(m5.status, 200);
+    assert.equal(m5.data.match.status, 'RECRUITING');
+    const homeTeamId = m5.data.match.homeTeamId;
+    const challenge = m5.data.challenges.find((c) => c.status === 'PENDING');
+    assert.ok(challenge, '매치 #5에 대기 중인 대결 신청이 있어야 합니다.');
+    const challengerTeamId = challenge.challengerTeamId;
+
+    const setTeamPenalty = (teamId, active) =>
+      ctx.db.prepare('UPDATE teams SET penalty_active = ? WHERE id = ?').run(active ? 1 : 0, teamId);
+    const teamName = (teamId) => ctx.db.prepare('SELECT name FROM teams WHERE id = ?').get(teamId).name;
+    const accept = () => ctx.req('POST', `/api/challenges/${challenge.id}/accept`, { token: host1.accessToken });
+    const assertUnchanged = () => {
+      assert.equal(ctx.db.prepare('SELECT status FROM match_challenges WHERE id = ?').get(challenge.id).status, 'PENDING');
+      assert.equal(ctx.db.prepare('SELECT status FROM matches WHERE id = 5').get().status, 'RECRUITING');
+    };
+
+    // 1. 신청 뒤 도전 팀에 페널티 → 홈 팀장 수락 → 403, 메시지에 도전 팀 이름
+    setTeamPenalty(challengerTeamId, true);
+    const blockedByChallenger = await accept();
+    assert.equal(blockedByChallenger.status, 403);
+    assert.equal(blockedByChallenger.data.error.code, 'TEAM_PENALTY_RESTRICTED');
+    assert.ok(blockedByChallenger.data.error.message.includes(`도전 팀 "${teamName(challengerTeamId)}"`));
+    assertUnchanged();
+
+    // 2. 홈 팀에 페널티가 있는 경우도 같은 403, 메시지에 홈 팀 이름
+    setTeamPenalty(challengerTeamId, false);
+    setTeamPenalty(homeTeamId, true);
+    const blockedByHome = await accept();
+    assert.equal(blockedByHome.status, 403);
+    assert.equal(blockedByHome.data.error.code, 'TEAM_PENALTY_RESTRICTED');
+    assert.ok(blockedByHome.data.error.message.includes(`홈 팀 "${teamName(homeTeamId)}"`));
+    assertUnchanged();
+
+    // 3. 페널티가 풀리면 같은 신청을 정상 수락 (거절 원인이 페널티였음을 확인)
+    setTeamPenalty(homeTeamId, false);
+    const accepted = await accept();
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.data.match.status, 'CLOSED');
+    assert.equal(accepted.data.match.awayTeamId, challengerTeamId);
+  } finally {
+    await ctx.close();
+  }
+});

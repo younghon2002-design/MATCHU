@@ -994,9 +994,20 @@ export function createMatchService(
           throw conflict('MATCH_ALREADY_STARTED', '이미 시작된 매치의 대결 신청은 수락할 수 없습니다.');
         }
 
-        // 수락 시점에 양 팀 최소 로스터 인원(풋살 5명·축구 9명·농구 3명·배드민턴 2명) 재검사
         const homeTeam = match.homeTeamId ? repo.getTeamById(match.homeTeamId) : null;
         const challengerTeam = repo.getTeamById(challenge.challengerTeamId);
+
+        // 수락 시점에 양 팀 페널티 재검사 (개설·신청 뒤에 노쇼 누적으로 페널티를 받은 팀과는 대결을 성사시키지 않는다)
+        for (const [label, team] of [['홈 팀', homeTeam], ['도전 팀', challengerTeam]]) {
+          if (team?.penaltyActive) {
+            throw forbidden(
+              'TEAM_PENALTY_RESTRICTED',
+              `${label} "${team.name}"은(는) 노쇼 누적(${team.noShowCount}회)으로 대결이 제한되어 있어 대결을 수락할 수 없습니다.`
+            );
+          }
+        }
+
+        // 수락 시점에 양 팀 최소 로스터 인원(풋살 5명·축구 9명·농구 3명·배드민턴 2명) 재검사
         if (homeTeam) ensureTeamMeetsMinRoster(homeTeam, match.sport, '성사');
         if (challengerTeam) ensureTeamMeetsMinRoster(challengerTeam, match.sport, '성사');
 
